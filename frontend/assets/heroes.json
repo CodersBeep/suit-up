@@ -1,5 +1,16 @@
 {
-  "base": "assets/base/body.glb?v=59c3c76a",
+  "bodies": {
+    "male": {
+      "model": "assets/base/male.glb?v=6d4de333",
+      "uv": "8eef96c4",
+      "normal": "assets/base/male-normal.webp?v=847c14a1"
+    },
+    "female": {
+      "model": "assets/base/female.glb?v=a0a2dcf7",
+      "uv": "33265cef",
+      "normal": "assets/base/female-normal.webp?v=ccd0fd6f"
+    }
+  },
   "heroes": {
     "spiderman": {
       "id": "spiderman",
@@ -14,10 +25,11 @@
       "power": "web",
       "move": "Fold your middle and ring fingers, keep index and pinky up 🤘 to shoot webs",
       "photo": "assets/heroes/spiderman/photo.jpg?v=bb33d016",
-      "suit": {
+      "thumb": "assets/heroes/spiderman/thumb.webp?v=a8cf0044",
+      "model": {
+        "model": "assets/heroes/spiderman/legacy-body.glb?v=59c3c76a",
         "texture": "assets/heroes/spiderman/suit.webp?v=e80d6ff2"
-      },
-      "thumb": "assets/heroes/spiderman/thumb.webp?v=a8cf0044"
+      }
     },
     "spiderwoman": {
       "id": "spiderwoman",

@@ -170,13 +170,18 @@ function shared() {
 }
 
 const gltf = url => new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(url);
-// the shared base body, parsed once; every suit hero is a cheap clone of it (geometry shared, own skeleton)
+// the shared base bodies, parsed once; every suit hero is a cheap clone (geometry shared, own skeleton)
 const bases = {};
+// each body's normal map (muscle / seam detail) is loaded once and shared by all suits on that body
+const normals = {};
+const bodyNormal = url => (normals[url] ||= new THREE.TextureLoader().loadAsync(url).then(t => {
+  t.colorSpace = THREE.NoColorSpace; t.flipY = false; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.userData.shared = true; return t;
+}));
 
 export class Avatar3D {
   // cfg (from heroes.js avatarConfig):
   //   own model:  { model, texture?, autoRig?, rig?, style? }
-  //   suit hero:  { base, texture, attach: [{ model, bone }] }
+  //   suit hero:  { base, normal?, texture, finish?: "metal", attach: [{ model, bone }] }
   static async load(cfg, tracker) {
     let obj, shared = false;
     if (cfg.base) {
@@ -194,14 +199,19 @@ export class Avatar3D {
       bones = await autoRig(obj, tracker, saved);
     }
     if (cfg.texture) {
-      const tex = await new THREE.TextureLoader().loadAsync(cfg.texture);
+      const [tex, normalMap] = await Promise.all([new THREE.TextureLoader().loadAsync(cfg.texture), cfg.normal ? bodyNormal(cfg.normal) : null]);
       tex.colorSpace = THREE.SRGBColorSpace;
+      // base bodies are glTF: textures follow the glTF convention (not flipped) — so a suit made with an
+      // AI texturing tool on male.glb / female.glb, or painted on our UV template, lands the right way up
+      if (cfg.base) tex.flipY = false;
       // some exporters write UVs outside 0..1 (this Spider-Man uses v in -1..0) — wrap instead of clamping
       tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
       tex.anisotropy = 4;
+      // fabric by default; "metal" for armour suits (Iron Man) — reflects the studio environment
+      const look = cfg.finish === "metal" ? { roughness: 0.32, metalness: 0.85 } : { roughness: 0.62, metalness: 0.05 };
       obj.traverse(o => {
         if (!o.isMesh) return;
-        const make = () => new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6, metalness: 0.05 });
+        const make = () => new THREE.MeshStandardMaterial({ map: tex, normalMap, ...look });
         o.material = Array.isArray(o.material) ? o.material.map(make) : make();
         o.frustumCulled = false;
       });
@@ -233,7 +243,7 @@ export class Avatar3D {
       if (!o.isMesh) return;
       if (!this.shared || o.userData.own) o.geometry.dispose();
       for (const m of [].concat(o.material)) {
-        for (const v of Object.values(m)) if (v?.isTexture) v.dispose();
+        for (const v of Object.values(m)) if (v?.isTexture && !v.userData.shared) v.dispose();
         m.dispose();
       }
     });

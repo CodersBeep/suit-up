@@ -1,8 +1,9 @@
 // Every hero lives in assets/heroes.json, written by the pipeline (tools/hero.mjs — see tools/README.md).
 // Don't hand-edit sizes/paths there; re-run `node hero.mjs add …` instead.
 //
-// Each hero is one of:
-//   suit:  { texture, attach?: [{ model, bone }] }   the shared base body (heroes.json "base") wearing a suit
+// Every hero is a suit worn by one of two base bodies (heroes.json "bodies": male / female):
+//   suit:  { body: "male" | "female", texture, finish?: "metal", attach?: [{ model, bone }] }
+// Legacy entries (until their suit is repainted for a base body):
 //   model: { model, texture?, autoRig?, rig?, style? } its own rigged model
 //   photo only                                        a cut-out photo that follows your head
 // plus: name, swatch [2 colours], scene, accent, glow, power ("web" | "repulsor" | null), move, thumb, photo.
@@ -16,7 +17,7 @@ const data = await fetch("assets/heroes.json", { cache: "no-cache" }).then(r => 
   return r.json();
 });
 
-export const BASE_BODY = data.base;
+export const BODIES = data.bodies || {};   // { male: { model, normal? }, female: { … } }
 export const HEROES = data.heroes;
 
 // last-resort look when neither the 3D model nor the photo loads: the hero's colours painted on you
@@ -31,6 +32,7 @@ for (const [id, h] of Object.entries(HEROES)) Object.assign(h, { id }, DRAWN[id]
 // what Avatar3D.load needs for this hero, or null when it has no 3D form
 export function avatarConfig(h) {
   if (h.model) return h.model;
-  if (h.suit && BASE_BODY) return { base: BASE_BODY, texture: h.suit.texture, attach: h.suit.attach || [] };
+  const body = h.suit && BODIES[h.suit.body || "male"];
+  if (body) return { base: body.model, normal: body.normal, texture: h.suit.texture, finish: h.suit.finish, attach: h.suit.attach || [] };
   return null;
 }
