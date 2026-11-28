@@ -4,7 +4,7 @@
 // frontend/assets/heroes.json. See tools/README.md.
 //
 //   node hero.mjs add <id> --name "Name" --body <male|female> --outfit model.glb|.gltf|.fbx
-//        [--texture tex.png] [--rig rig.json --style ironman] --colors "#c4142b,#1c3f9e"
+//        [--texture tex.png] [--hair "#c8a165"] [--rig rig.json --style ironman] --colors "#c4142b,#1c3f9e"
 //        --power web|repulsor|none --move "tip" --scene nyc|corridor|reactor|blur --thumb pic.jpg --photo ref.jpg
 //   node hero.mjs check <file>                              size, triangles, skeleton report
 //   node hero.mjs list | remove <id>
@@ -63,12 +63,14 @@ function args(argv) {
 const SIDE = { l: "Left", r: "Right" };
 const BIPED = { Pelvis: "Hips", Spine: "Spine", Spine1: "Spine1", Spine2: "Spine2", Neck: "Neck", Head: "Head", Thigh: "UpLeg", Calf: "Leg", Foot: "Foot", Toe0: "ToeBase", Clavicle: "Shoulder", UpperArm: "Arm", Forearm: "ForeArm", Hand: "Hand" };
 function canonical(raw) {
-  const n = raw.replace(/\s/g, "_").replace(/^mixamorig[:_]?/, "");
-  // 3ds Max Biped: Bip001_L_UpperArm, Bip001_L_Finger1 (one bone per finger; its _end marks the tip)
-  const bip = /^Bip\d+_(?:([LR])_)?(.+)$/.exec(n);
+  // rig prefixes: "mixamorig:LeftArm", "Base_LeftArm"
+  const n = raw.replace(/\s/g, "_").replace(/^(?:mixamorig\d*[:_]?|Base_)/, "");
+  // 3ds Max Biped: Bip001_L_UpperArm or Bip001-L-UpperArm. Fingers: Finger1 (+ Finger11, Finger12 for
+  // more joints) = index joints 1, 2, 3; a trailing _end marks the tip (the joint after the last one)
+  const bip = /^Bip\d+[-_](?:([LR])[-_])?(.+)$/.exec(n);
   if (bip) {
-    const side = bip[1] ? SIDE[bip[1].toLowerCase()] : "", fm = /^Finger(\d)(_end)?$/.exec(bip[2]);
-    if (fm) return `${side}Hand${["Thumb", "Index", "Middle", "Ring", "Pinky"][+fm[1]]}${fm[2] ? 2 : 1}`;
+    const side = bip[1] ? SIDE[bip[1].toLowerCase()] : "", fm = /^Finger(\d)(\d)?(_end)?$/.exec(bip[2]);
+    if (fm) return `${side}Hand${["Thumb", "Index", "Middle", "Ring", "Pinky"][+fm[1]]}${(fm[2] ? +fm[2] + 1 : 1) + (fm[3] ? 1 : 0)}`;
     if (BIPED[bip[2]]) return side + BIPED[bip[2]];
   }
   const ue = /^([a-z]+)_(\d\d)(?:_leaf)?_([lr])$/i.exec(n);           // index_01_l, thumb_04_leaf_r
@@ -117,9 +119,15 @@ function printReport(label, doc, bytes) {
 }
 
 // ---------- reading sources ----------
+// colour for untextured hair (--hair); near-black by default
+let hairColor = "#161212";
+// FBX -> GLB via three.js. Node has no images, so textures aren't decoded here: each material's colour
+// texture file is found next to the model (by the name the FBX records, or else by the material's name,
+// e.g. CA_BODY_020_M -> CA_BODY_020_C.png) and returned so readModel can attach it.
 async function fbxToGlb(file) {
   const THREE = await import("three");
-  THREE.TextureLoader.prototype.load = () => new THREE.Texture();   // no DOM images in Node
+  THREE.TextureLoader.prototype.load = url => Object.assign(new THREE.Texture(), { userData: { url } });
+  globalThis.window ??= { URL: { createObjectURL: () => "embedded" } };   // FBX files with images packed inside
   globalThis.FileReader ??= class {                                  // GLTFExporter (binary) needs a FileReader
     readAsArrayBuffer(b) { b.arrayBuffer().then(r => { this.result = r; this.onloadend?.(); this.onload?.(); }); }
   };
@@ -127,13 +135,31 @@ async function fbxToGlb(file) {
   const { GLTFExporter } = await import("three/examples/jsm/exporters/GLTFExporter.js");
   const b = fs.readFileSync(file);
   const obj = new FBXLoader().parse(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength), path.dirname(file) + path.sep);
+  const dir = path.dirname(file), images = fs.readdirSync(dir).filter(f => /\.(png|jpe?g)$/i.test(f));
+  const stem = f => path.basename(f).replace(/\.\w+$/, "").toLowerCase();
+  const findImage = (m) => {
+    const url = m.map?.userData?.url;
+    const byFile = url && url !== "embedded" && images.find(f => stem(f) === stem(decodeURIComponent(url).split(/[\\/]/).pop()));
+    if (byFile) return byFile;
+    if (m.map?.name) { const byTex = images.find(f => stem(f) === stem(m.map.name)); if (byTex) return byTex; }
+    // material name without its last part (_M, _mat), matched to a colour map (_C, _D, _diffuse, _albedo)
+    const base = m.name.toLowerCase().replace(/[_-][a-z]+$/, "");
+    return images.find(f => stem(f).startsWith(base) && /[_-](c|d|col|color|diffuse|albedo|basecolor)$/.test(stem(f)));
+  };
+  const maps = {};
   obj.traverse(o => {
     if (!o.isMesh) return;
-    const plain = m => new THREE.MeshStandardMaterial({ color: m.color ?? new THREE.Color(1, 1, 1), name: m.name });
+    const plain = m => {
+      const img = findImage(m);
+      if (img) maps[m.name] = path.join(dir, img);
+      // untextured hair would come out white: give it a dark colour instead
+      const color = img ? new THREE.Color(1, 1, 1) : /hair/i.test(m.name) ? new THREE.Color(hairColor) : m.color ?? new THREE.Color(1, 1, 1);
+      return new THREE.MeshStandardMaterial({ color, name: m.name });
+    };
     o.material = Array.isArray(o.material) ? o.material.map(plain) : plain(o.material);
   });
   obj.animations = [];
-  return new Uint8Array(await new GLTFExporter().parseAsync(obj, { binary: true }));
+  return { glb: new Uint8Array(await new GLTFExporter().parseAsync(obj, { binary: true })), maps };
 }
 
 // .gltf exports reference texture files that often weren't copied along, so texture references are
@@ -156,7 +182,20 @@ async function readGltf(file) {
 async function readModel(file) {
   if (!fs.existsSync(file)) die(`not found: ${file}`);
   const ext = path.extname(file).toLowerCase();
-  if (ext === ".fbx") return io.readBinary(await fbxToGlb(file));
+  if (ext === ".fbx") {
+    const { glb, maps } = await fbxToGlb(file);
+    const doc = await io.readBinary(glb);
+    // attach each material's colour texture; FBX images are stored upside down relative to glTF
+    const tex = {};
+    for (const m of doc.getRoot().listMaterials()) {
+      const f = maps[m.getName()];
+      if (!f) continue;
+      tex[f] ||= doc.createTexture(path.basename(f)).setImage(new Uint8Array(fs.readFileSync(f))).setMimeType(/\.png$/i.test(f) ? "image/png" : "image/jpeg");
+      m.setBaseColorTexture(tex[f]);
+    }
+    if (Object.keys(tex).length) { doc.getRoot().setExtras({ ...doc.getRoot().getExtras(), fbxTextures: true }); console.log(`  textures: ${Object.keys(tex).map(f => path.basename(f)).join(", ")}`); }
+    return doc;
+  }
   if (ext === ".gltf") return readGltf(file);
   if (ext === ".glb") return io.read(file);
   die(`unsupported model type ${ext} (use .gltf, .glb or .fbx)`);
@@ -373,6 +412,23 @@ function fitOutfit(bodyDoc, outfitDoc, { texture, textureFlip = true, rig, style
   const bodyNode = broot.listNodes().find(n => n.getSkin() && n.getMesh());
   const bskin = bodyNode.getSkin(), bjoints = bskin.listJoints(), bibm = bskin.getInverseBindMatrices().getArray();
   const JB = {}; for (const n of broot.listNodes()) JB[n.getName()] = n.getWorldTranslation();
+  // Turn the outfit to face the way the body faces. Some exports face sideways (3ds Max Biped models often
+  // face +x): the torso then got turned to the camera, but the head, driven by your face against the rest
+  // pose, stayed 90° off. Judged from the shoulder line, turning about the vertical axis only.
+  if (!rigid) {
+    const at = nm => oroot.listNodes().find(n => canonical(n.getName()) === nm)?.getWorldTranslation();
+    const oL = at("LeftArm"), oR = at("RightArm");
+    if (oL && oR && JB.LeftArm && JB.RightArm) {
+      const a = v3.norm([oL[0] - oR[0], 0, oL[2] - oR[2]]), b = v3.norm([JB.LeftArm[0] - JB.RightArm[0], 0, JB.LeftArm[2] - JB.RightArm[2]]);
+      const angle = Math.atan2(a[2] * b[0] - a[0] * b[2], v3.dot(a, b));
+      if (Math.abs(angle) > 0.35) {
+        const turn = outfitDoc.createNode("face-forward").setRotation([0, Math.sin(angle / 2), 0, Math.cos(angle / 2)]);
+        for (const scene of oroot.listScenes()) for (const n of scene.listChildren()) { scene.removeChild(n); turn.addChild(n); }
+        oroot.listScenes()[0].addChild(turn);
+        console.log(`  turned ${Math.round(angle * 180 / Math.PI)}° to face forward`);
+      }
+    }
+  }
   let JO = {}, geo;
   if (rigid) ({ geo, JO } = rigidGeometry(outfitDoc, rig, style));
   else for (const n of oroot.listNodes()) JO[canonical(n.getName())] = n.getWorldTranslation();
@@ -416,24 +472,49 @@ function fitOutfit(bodyDoc, outfitDoc, { texture, textureFlip = true, rig, style
       const d = v3.len(v3.sub(p, v3.add(a, v3.scl(ab, t))));
       if (d < bd) { bd = d; best = n; }
     }
+    nearestDist = bd;
     return best;
   };
+  // props parked away from the body in the rest pose (a game shield or weapon an animation moves into the
+  // hand) have no place to go on a live body: their parts are dropped
+  let nearestDist = 0;
+  const oParent = new Map(); for (const n of oroot.listNodes()) for (const c of n.listChildren()) oParent.set(c, n);
+  const far = new Set(), reach = JO.Head && JO.Hips ? v3.len(v3.sub(JO.Head, JO.Hips)) * 0.55 : Infinity;
   const extra = new Map();
   const target = (name, node) => {
     if (bIndex.has(name)) return name;
-    if (!extra.has(node)) extra.set(node, nearestBone(node ? node.getWorldTranslation() : JO.Hips));
+    if (!extra.has(node)) {
+      // face rigs (eye, lip, cheek, jaw bones under the head) move with the head: by distance alone, parts
+      // of the face went to the neck or chest and the face tore apart when the head turned
+      let underHead = false;
+      for (let n = node && oParent.get(node); n; n = oParent.get(n)) { const c = canonical(n.getName()); if (c === "Head") { underHead = true; break; } if (bIndex.has(c)) break; }
+      extra.set(node, underHead ? "Head" : nearestBone(node ? node.getWorldTranslation() : JO.Hips));
+      if (underHead) return "Head";
+      // far from the body AND far from its own parent (a cape's lower bones are far from the body, but each
+      // hangs close to the one above it)
+      const par = node && oParent.get(node);
+      if (node && nearestDist > reach && (!par || v3.len(v3.sub(node.getWorldTranslation(), par.getWorldTranslation())) > reach * 1.3)) far.add(node);
+    }
     return extra.get(node);
   };
 
   if (!rigid) geo = skinnedGeometry(outfitDoc);
   if (!geo.length) die("no mesh found in the outfit");
-  // fingers the outfit rigs with a single bone (game rigs): spread them over the body's 3 joints by where
-  // each point sits along the body's finger, so they can curl
+  // fingers the outfit rigs with fewer than 3 joints (game rigs use 1 or 2): the last one is spread over
+  // the body's remaining joints by where each point sits along the finger, so the whole finger can curl.
+  // shortFinger(name) = that joint's number (1 or 2) when it's the finger's last rigged joint, else 0.
   const weighted = new Set(); for (const g of geo) for (const infl of g.infl) for (const [nm] of infl) weighted.add(nm);
-  const singleFinger = nm => /Hand(Thumb|Index|Middle|Ring|Pinky)1$/.test(nm) && !weighted.has(nm.replace(/1$/, "2"));
+  const shortFinger = nm => {
+    const m = /^(.*Hand(?:Thumb|Index|Middle|Ring|Pinky))([12])$/.exec(nm);
+    if (!m) return 0;
+    for (let j = +m[2] + 1; j <= 3; j++) if (weighted.has(m[1] + j)) return 0;
+    return +m[2];
+  };
   let split = 0;
   const splitFinger = (nm, p, weight, w, J = JB) => {
-    const chain = [1, 2, 3, 4].map(k => nm.replace(/1$/, String(k))).filter(x => J[x]);
+    const k0 = shortFinger(nm), last = 3 - k0;                                // chain index of joint 3
+    const chain = [];
+    for (let k = k0; k <= 4; k++) { const x = nm.slice(0, -1) + k; if (!J[x]) break; chain.push(x); }
     let best = 0, bd = Infinity, bt = 0;
     for (let k = 0; k + 1 < chain.length; k++) {
       const a = J[chain[k]], b = J[chain[k + 1]], ab = v3.sub(b, a);
@@ -441,8 +522,8 @@ function fitOutfit(bodyDoc, outfitDoc, { texture, textureFlip = true, rig, style
       const d = v3.len(v3.sub(p, v3.add(a, v3.scl(ab, t))));
       if (d < bd) { bd = d; best = k; bt = t; }
     }
-    const j0 = chain[Math.min(best, 2)], j1 = chain[Math.min(best + 1, 2)];
-    const blend = best < 2 ? Math.max(0, (bt - 0.75) / 0.5) : 0;            // soften the crease at each knuckle
+    const j0 = chain[Math.min(best, last)], j1 = chain[Math.min(best + 1, last)];
+    const blend = best < last ? Math.max(0, (bt - 0.75) / 0.5) : 0;          // soften the crease at each knuckle
     for (const [j, f] of [[j0, 1 - blend], [j1, blend]]) if (f > 0 && bIndex.has(j)) w.set(j, (w.get(j) || 0) + weight * f);
   };
   const B = mul4(bjoints[0].getWorldMatrix(), Array.from(bibm.subarray(0, 16))), Binv = invert4(B);
@@ -454,22 +535,24 @@ function fitOutfit(bodyDoc, outfitDoc, { texture, textureFlip = true, rig, style
   const JN = {};
   if (fit === "outfit") {
     for (const j of bjoints) if (JO[j.getName()]) JN[j.getName()] = toBody(JO[j.getName()]);
-    // single-bone fingers: put the knuckles along the outfit's own finger. The tip is the farthest point of
-    // the mesh that finger owns: game rigs' "_end" nodes often point sideways rather than down the finger,
-    // which made fingers bend backwards. The end node is used only when the finger owns no mesh.
+    // short fingers: put the missing knuckles along the outfit's own finger. The tip is the farthest point
+    // of the mesh the last joint owns: game rigs' "_end" nodes often point sideways rather than down the
+    // finger, which made fingers bend backwards. The end node is used only when the joint owns no mesh.
     const tipOf = {};
     for (const g of geo) g.infl.forEach((infl, i) => {
       const d = infl.reduce((a, x) => (x[1] > a[1] ? x : a), ["", 0]);
-      if (d[1] < 0.5 || !singleFinger(d[0]) || !JO[d[0]]) return;
+      if (d[1] < 0.5 || !shortFinger(d[0]) || !JO[d[0]]) return;
       const dist = v3.len(v3.sub(g.pos[i], JO[d[0]]));
       if (!tipOf[d[0]] || dist > tipOf[d[0]].dist) tipOf[d[0]] = { dist, p: g.pos[i] };
     });
     for (const S of ["Left", "Right"]) for (const F of ["Thumb", "Index", "Middle", "Ring", "Pinky"]) {
       const x = k => `${S}Hand${F}${k}`;
-      const tipO = tipOf[x(1)]?.p || JO[x(2)];
-      if (JN[x(1)] && singleFinger(x(1)) && tipO) {
-        const a = JN[x(1)], tip = toBody(tipO), lerp = t => v3.add(a, v3.scl(v3.sub(tip, a), t));
-        JN[x(2)] = lerp(0.42); JN[x(3)] = lerp(0.72); JN[x(4)] = tip;
+      for (const k of [1, 2]) {
+        const tipO = tipOf[x(k)]?.p || JO[x(k + 1)];
+        if (!JN[x(k)] || shortFinger(x(k)) !== k || !tipO) continue;
+        const a = JN[x(k)], tip = toBody(tipO), lerp = t => v3.add(a, v3.scl(v3.sub(tip, a), t));
+        if (k === 1) { JN[x(2)] = lerp(0.42); JN[x(3)] = lerp(0.72); } else JN[x(3)] = lerp(0.52);
+        JN[x(4)] = tip;
       }
     }
     // top of the head = highest point of the outfit's head (the app sizes the hero to your head with it)
@@ -500,6 +583,7 @@ function fitOutfit(bodyDoc, outfitDoc, { texture, textureFlip = true, rig, style
     if (!texCache.has(t)) texCache.set(t, bodyDoc.createTexture(t.getName()).setImage(t.getImage()).setMimeType(t.getMimeType()));
     return texCache.get(t);
   };
+  const flipV = texture ? textureFlip : !!outfitDoc.getRoot().getExtras()?.fbxTextures;
   let override = null;
   if (texture) override = bodyDoc.createTexture("outfit").setImage(new Uint8Array(fs.readFileSync(texture))).setMimeType(/\.png$/i.test(texture) ? "image/png" : "image/jpeg");
   const matCache = new Map();
@@ -517,6 +601,36 @@ function fitOutfit(bodyDoc, outfitDoc, { texture, textureFlip = true, rig, style
     return nm;
   };
 
+  // props parked away from the body (see `far`), with every bone below them: one held by a hand
+  // (Thor's hammer) is moved into that hand and follows it; any other (a shield parked on the back) is dropped
+  const propOf = node => { for (let n = node; n; n = oParent.get(n)) { if (!n.listChildren) break; target(canonical(n.getName()), n); if (far.has(n)) return n; } return null; };
+  const handOf = node => { for (let n = oParent.get(node); n; n = oParent.get(n)) { const c = canonical(n.getName()); if (/^(Left|Right)Hand/.test(c)) return c.replace(/Hand.*/, "Hand"); } return null; };
+  const props = new Map();
+  let dropped = 0;
+  for (const g of geo) {
+    const prop = g.infl.map(infl => { const d = infl.reduce((a, x) => (x[1] > a[1] ? x : a), ["", 0, null]); return d[2] ? propOf(d[2]) : null; });
+    prop.forEach((pr, i) => {
+      if (!pr) return;
+      if (!props.has(pr)) props.set(pr, handOf(pr));
+      const hand = props.get(pr);
+      if (hand && JO[hand]) { g.pos[i] = v3.add(g.pos[i], v3.sub(JO[hand], pr.getWorldTranslation())); g.infl[i] = [[hand, 1, null]]; }
+    });
+    const idx = [];
+    for (let t = 0; t + 2 < g.idx.length; t += 3) {
+      const tri = g.idx.slice(t, t + 3);
+      if (tri.some(i => prop[i] && !props.get(prop[i]))) dropped++; else idx.push(...tri);
+    }
+    g.idx = idx;
+  }
+  for (const [pr, hand] of props) console.log(`  prop "${pr.getName()}" ${hand ? `moved into the ${hand.replace("Hand", " hand").toLowerCase()}` : "dropped (parked away from the body, not held)"}`);
+  // keep only the vertices each part uses (FBX exports give every material the whole mesh's vertex list)
+  for (const g of geo) {
+    const remap = new Map(), keep = [];
+    for (const i of g.idx) if (!remap.has(i)) { remap.set(i, keep.length); keep.push(i); }
+    if (keep.length === g.pos.length) continue;
+    for (const k of ["pos", "nrm", "uv", "infl"]) g[k] = keep.map(i => g[k][i]);
+    g.idx = g.idx.map(i => remap.get(i));
+  }
   let verts = 0;
   for (const g of geo) {
     const n = g.pos.length, P = new Float32Array(n * 3), N = new Float32Array(n * 3), T = new Float32Array(n * 2);
@@ -533,10 +647,10 @@ function fitOutfit(bodyDoc, outfitDoc, { texture, textureFlip = true, rig, style
         q = v3.add(q, v3.scl(rot(r, g.nrm[i]), weight));
         w.set(t, (w.get(t) || 0) + weight);
       }
-      for (const [t, weight] of [...w]) if (singleFinger(t)) { w.delete(t); splitFinger(t, p, weight, w, fit === "outfit" ? JN : JB); split++; }
+      for (const [t, weight] of [...w]) if (shortFinger(t)) { w.delete(t); splitFinger(t, p, weight, w, fit === "outfit" ? JN : JB); split++; }
       const lp = transformPoint(Binv, p), ln = v3.norm(xfDir(Binv, q));
       P.set(lp, i * 3); N.set(ln, i * 3);
-      T.set([g.uv[i][0], textureFlip && texture ? 1 - g.uv[i][1] : g.uv[i][1]], i * 2);
+      T.set([g.uv[i][0], flipV ? 1 - g.uv[i][1] : g.uv[i][1]], i * 2);
       const top = [...w].sort((a, b) => b[1] - a[1]).slice(0, 4), sum = top.reduce((a, x) => a + x[1], 0) || 1;
       top.forEach(([name, weight], k) => { Jx[i * 4 + k] = bIndex.get(name); Wx[i * 4 + k] = weight / sum; });
     }
@@ -548,7 +662,7 @@ function fitOutfit(bodyDoc, outfitDoc, { texture, textureFlip = true, rig, style
     bmesh.addPrimitive(prim);
     verts += n;
   }
-  if (split) console.log(`  single-bone fingers spread over 3 joints (${split.toLocaleString()} weights) so they can curl`);
+  if (split) console.log(`  short fingers spread over 3 joints (${split.toLocaleString()} weights) so they can curl`);
   return { verts, scale: s };
 }
 
@@ -582,6 +696,7 @@ const COMMANDS = {
     // the hero's own model, fitted onto the standard skeleton (see fitOutfit)
     const bodyDoc = await readModel(BODY_SOURCES[body] ? path.join(import.meta.dirname, BODY_SOURCES[body]) : die(`no source for the ${body} body`));
     const quiet = console.log; console.log = () => {}; prepareBody(bodyDoc); console.log = quiet;
+    if (f.hair) hairColor = f.hair;
     const outfitDoc = await readModel(f.outfit);
     printReport("outfit", outfitDoc);
     const rig = f.rig ? JSON.parse(fs.readFileSync(f.rig, "utf8")) : null;

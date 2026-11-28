@@ -34,12 +34,20 @@ What `--outfit` does:
 2. **Copies the movement weights onto the standard skeleton.** Extra bones (twist, knee and hood helpers)
    follow the body bone they lie along. Single-bone game-rig fingers are spread over 3 joints so they curl.
 3. **Keeps the outfit's own materials and textures,** compressed to WebP at up to 1024 px. The body itself
-   isn't included.
+   isn't included. For an FBX, each material's colour texture is found next to the model by name
+   (e.g. `CA_BODY_020_M` -> `CA_BODY_020_C.png`); `--texture` overrides that with one texture for everything.
+4. **Handles props:** a prop parked away from the body in the rest pose (a game weapon an animation would
+   move into place) is moved into the hand it belongs to (Thor's hammer, Captain America's shield), or
+   dropped if no hand holds it.
+
+Understood rigs: Mixamo (also with a `Base_` prefix), Unreal / Quaternius, 3ds Max Biped (`Bip001_L_…` or
+`Bip001-L-…`). Fingers with 1 or 2 joints are spread over 3 so they curl.
 
 | Flag | Meaning |
 |---|---|
 | `--outfit file` | the hero model: `.glb`, `.gltf` or `.fbx` |
 | `--texture file` | its colour texture, if it isn't embedded (FBX-style orientation; add `--texture-gltf` for glTF-style) |
+| `--hair "#hex"` | colour for hair that has no texture in the download (near-black by default) |
 | `--rig rig.json` | joint positions for a model with no skeleton (rigid armour) |
 | `--style ironman` | Iron Man paint job for the untextured armour model |
 
@@ -87,7 +95,7 @@ themselves are never downloaded by the app.
 
 ## Current heroes
 
-All three are outfits on the standard skeletons, built from `tools/sources/<hero>/` with the commands in
+All of them are outfits on the standard skeletons, built from `tools/sources/<hero>/` with the commands in
 *Add a hero: outfit* above (Spider-Woman: `--body female --outfit sources/spiderwoman/spiderwoman.fbx
 --texture sources/spiderwoman/SpiderGwen_tex.png`).
 
@@ -96,3 +104,10 @@ All three are outfits on the standard skeletons, built from `tools/sources/<hero
 | Spider-Man | male | 463 KB |
 | Spider-Woman | female | 114 KB |
 | Iron Man | male | 1.5 MB (191k-triangle armour) |
+| Captain America (steampunk) | male | 550 KB |
+| Thor | male | 327 KB |
+| Hulk | male | 225 KB |
+| Superman (black suit) | male | 142 KB |
+
+The four above were added with e.g. `node hero.mjs add thor --name "Thor" --body male --outfit
+sources/thor/Thor.fbx --hair "#c9a46a" --colors "#4a5568,#c8102e" --scene reactor --power none --thumb sources/thor/thumb.png`.

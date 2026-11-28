@@ -19,4 +19,5 @@ full credits and licences are in each source folder's `CREDITS.md`.
 | spiderman/outfit.glb | Spider-Man model by LykoModels (RenderHub, editorial / IP-restricted licence) |
 | spiderwoman/outfit.glb | Spider-Gwen model by Tigerar1 (Sketchfab) — private testing only |
 | ironman/outfit.glb | see tools/sources/ironman/CREDITS.md |
+| captainamerica/, thor/, hulk/, superman/ | models by 3D MODELS (@3dworldz), Sketchfab, CC Attribution; thumbnails are renders of the fitted models. Details: tools/sources/<hero>/CREDITS.md |
 | standard skeletons (build time only) | Quaternius Universal Base Characters (CC0) |

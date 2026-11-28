@@ -36,7 +36,7 @@
       "photo": "assets/heroes/spiderwoman/photo.jpg?v=985fd045",
       "thumb": "assets/heroes/spiderwoman/thumb.webp?v=a3899c55",
       "model": {
-        "model": "assets/heroes/spiderwoman/outfit.glb?v=8b868564"
+        "model": "assets/heroes/spiderwoman/outfit.glb?v=39b29375"
       },
       "outfit": {
         "body": "female"
@@ -58,6 +58,82 @@
       "thumb": "assets/heroes/ironman/thumb.webp?v=aba661d4",
       "model": {
         "model": "assets/heroes/ironman/outfit.glb?v=b8c2cc72"
+      },
+      "outfit": {
+        "body": "male"
+      }
+    },
+    "captainamerica": {
+      "id": "captainamerica",
+      "name": "Captain America",
+      "swatch": [
+        "#1f3a93",
+        "#c8102e"
+      ],
+      "accent": "#1f3a93",
+      "glow": "#c8102e",
+      "scene": "nyc",
+      "power": null,
+      "thumb": "assets/heroes/captainamerica/thumb.webp?v=09d9364b",
+      "model": {
+        "model": "assets/heroes/captainamerica/outfit.glb?v=758146d2"
+      },
+      "outfit": {
+        "body": "male"
+      }
+    },
+    "thor": {
+      "id": "thor",
+      "name": "Thor",
+      "swatch": [
+        "#4a5568",
+        "#c8102e"
+      ],
+      "accent": "#4a5568",
+      "glow": "#c8102e",
+      "scene": "reactor",
+      "power": null,
+      "thumb": "assets/heroes/thor/thumb.webp?v=abe125b3",
+      "model": {
+        "model": "assets/heroes/thor/outfit.glb?v=265eeb9b"
+      },
+      "outfit": {
+        "body": "male"
+      }
+    },
+    "hulk": {
+      "id": "hulk",
+      "name": "Hulk",
+      "swatch": [
+        "#3f8f3a",
+        "#6b3fa0"
+      ],
+      "accent": "#3f8f3a",
+      "glow": "#6b3fa0",
+      "scene": "nyc",
+      "power": null,
+      "thumb": "assets/heroes/hulk/thumb.webp?v=4b00e39d",
+      "model": {
+        "model": "assets/heroes/hulk/outfit.glb?v=d8a99899"
+      },
+      "outfit": {
+        "body": "male"
+      }
+    },
+    "superman": {
+      "id": "superman",
+      "name": "Superman",
+      "swatch": [
+        "#1c1f26",
+        "#9aa4b2"
+      ],
+      "accent": "#1c1f26",
+      "glow": "#9aa4b2",
+      "scene": "nyc",
+      "power": null,
+      "thumb": "assets/heroes/superman/thumb.webp?v=fd46d755",
+      "model": {
+        "model": "assets/heroes/superman/outfit.glb?v=18343a59"
       },
       "outfit": {
         "body": "male"
