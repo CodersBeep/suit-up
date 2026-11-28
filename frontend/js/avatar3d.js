@@ -199,6 +199,30 @@ export class Avatar3D {
     this._setWorld(this.b[boneName], plain.slerp(hinged, w));
   }
 
+  // One limb segment (a -> b) with its depth rebuilt. The tracker's side-to-side and up-down are good,
+  // but its depth is weak: a forearm pointing at the camera came out pointing sideways or up, and a
+  // flipped depth sign bent elbows backwards. The segment's length doesn't change, so the depth size
+  // follows from it; the depth sign comes from the tracker when it's clear, otherwise from anatomy:
+  // upper arms point forward rather than behind you, and elbows only bend forward (parent = upper arm).
+  _limb(key, a, b, fwd, parent, prefer = null) {
+    const d = world(b).sub(world(a));
+    const len = d.length();
+    this.len ||= {};
+    const L = this.len[key] = this.len[key] ? (len > this.len[key] ? this.len[key] + (len - this.len[key]) * 0.1 : this.len[key] - (this.len[key] - len) * 0.003) : len;
+    const flat = Math.hypot(d.x, d.y);
+    const depth = Math.sqrt(Math.max(0, L * L - flat * flat));
+    const pick = sgn => new THREE.Vector3(d.x, d.y, sgn * depth);
+    const front = pick(1), back = pick(-1);
+    if (prefer) return (prefer === "back") === (front.dot(fwd) >= back.dot(fwd)) ? back : front;
+    if (Math.abs(d.z) > 0.5 * depth) return d.set(d.x, d.y, Math.sign(d.z) * depth);   // the tracker is sure
+    if (!parent) return front.dot(fwd) >= back.dot(fwd) ? front : back;
+    // the elbow bends toward the front: compare where each choice puts the forearm across the upper arm
+    const u = parent.clone().normalize();
+    const bendF = front.clone().sub(u.clone().multiplyScalar(front.dot(u))).dot(fwd);
+    const bendB = back.clone().sub(u.clone().multiplyScalar(back.dot(u))).dot(fwd);
+    return bendF >= bendB ? front : back;
+  }
+
   // limb visibility with hysteresis: on above 0.6, off below 0.4
   _visible(key, ...pts) {
     const v = Math.min(...pts.map(p => p.visibility ?? 1));
@@ -215,7 +239,7 @@ export class Avatar3D {
       if (!Hw) return;
       const dl = Math.hypot(h[0].x - P[L_WR].x, h[0].y - P[L_WR].y), dr = Math.hypot(h[0].x - P[R_WR].x, h[0].y - P[R_WR].y);
       const side = dl < dr ? "Left" : "Right";
-      if (Math.min(dl, dr) < 0.2 && !out[side]) out[side] = Hw;
+      if (Math.min(dl, dr) < 0.2 && !out[side]) { out[side] = Hw; out[side + "2d"] = h; }
     });
     return out;
   }
@@ -290,11 +314,28 @@ export class Avatar3D {
     }
 
     if (P && Pw) {
+      // which way your chest faces (the hero faces +z at rest), to settle depth the tracker is unsure about
+      const fwd = new THREE.Vector3().crossVectors(world(Pw[L_SH]).sub(world(Pw[R_SH])), world(Pw[L_SH]).add(world(Pw[R_SH])).sub(world(Pw[L_HIP])).sub(world(Pw[R_HIP]))).normalize();
+      // your head's width in the image (ear to ear), for spotting hands behind the head
+      const earW = Math.hypot(P[7].x - P[8].x, (P[7].y - P[8].y) * H / W) || 0.08;
+      const now = performance.now();
       // arms: upper arm with an elbow hinge, forearm, then hand (+ fingers when the hand tracker sees it)
       for (const [side, sh, el, wr, pi, ix] of [["Left", L_SH, L_EL, L_WR, L_PI, L_IN], ["Right", R_SH, R_EL, R_WR, R_PI, R_IN]]) {
         const ok1 = this._visible(side + "Upper", P[sh], P[el]), ok2 = ok1 && this._visible(side + "Fore", P[wr]);
-        const upper = ok1 ? world(Pw[el]).sub(world(Pw[sh])) : this.relaxed[side];
-        const fore = ok2 ? world(Pw[wr]).sub(world(Pw[el])) : this.relaxed[side];
+        const upper = ok1 ? this._limb(side + "Upper", Pw[sh], Pw[el], fwd, null) : this.relaxed[side];
+        // hand behind your head: elbow up, wrist by your head, and the hand tracker can't see that hand
+        // (a hand in front of your face would be in plain view). The tracker's up-down / side-to-side guess
+        // for the wrist is kept (hands on top of the head stay on top); only the depth goes behind the head.
+        const h2 = hands[side + "2d"];
+        const overFace = h2 && Math.abs(h2[9].x - P[0].x) < 0.6 * earW;             // a visible hand covering your face
+        const earLevel = P[wr].y < (P[9].y + P[10].y) / 2;                         // wrist above your mouth
+        const behind = ok1 && !overFace && (!h2 || earLevel) && P[el].y < P[sh].y && Math.hypot(P[wr].x - P[0].x, (P[wr].y - P[0].y) * H / W) < 2 * earW;
+        let fore;
+        if (behind) fore = this._limb(side + "Fore", Pw[el], Pw[wr], fwd, upper, "back");
+        else if (ok2) fore = this._limb(side + "Fore", Pw[el], Pw[wr], fwd, upper);
+        else if (ok1 && this.lastFore?.[side] && now - this.lastFore[side].t < 1000) fore = this.lastFore[side].v;   // wrist lost: hold
+        else fore = this.relaxed[side];
+        if (ok2 || behind) (this.lastFore ||= {})[side] = { v: fore.clone(), t: now };
         this._aimHinge(`${side}Arm`, upper, fore);
         this._aim(`${side}ForeArm`, fore);
         if (hands[side]) this._hand(side, hands[side]);
@@ -340,22 +381,30 @@ export class Avatar3D {
     this._pose(tracker, W, H);
     const head = this.b.Head.getWorldPosition(new THREE.Vector3());
     const top = this.b.HeadTop_End.getWorldPosition(new THREE.Vector3());
-    const heroHead = Math.hypot(top.x - head.x, top.y - head.y) || 1;
+    // true 3D head length: measured on screen it shrinks when the head nods, which blew the hero up
+    const heroHead = head.distanceTo(top) || 1;
     const heroEye = head.clone().lerp(top, 0.45);
 
-    // your head in the image: eye midpoint + chin->forehead length
-    let target = null;
+    // your head: eye midpoint + chin->forehead length, in 3D (face z is in the same units as x), so
+    // nodding or tilting doesn't change your size
+    let target = null, faceLen = 0, poseLen = 0;
+    const P = tracker.pose;
+    if (P) { const ls = P[L_SH], rs = P[R_SH]; poseLen = Math.hypot((ls.x - rs.x) * W, (ls.y - rs.y) * H); }
     if (tracker.face) {
-      const F = tracker.face, px = i => ({ x: F[i].x * W, y: F[i].y * H });
+      const F = tracker.face, px = i => ({ x: F[i].x * W, y: F[i].y * H, z: F[i].z * W });
       const a = px(33), b = px(263), chin = px(152), brow = px(10);
-      target = { eye: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, len: Math.hypot(brow.x - chin.x, brow.y - chin.y) * 1.15 * COVER };
-    } else if (tracker.pose) {
-      const P = tracker.pose, px = i => ({ x: P[i].x * W, y: P[i].y * H });
-      const eL = px(2), eR = px(5), ls = px(L_SH), rs = px(R_SH);
-      target = { eye: { x: (eL.x + eR.x) / 2, y: (eL.y + eR.y) / 2 }, len: Math.hypot(ls.x - rs.x, ls.y - rs.y) * 0.62 * COVER };
+      faceLen = Math.hypot(brow.x - chin.x, brow.y - chin.y, brow.z - chin.z) * 1.15;
+      target = { eye: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, len: faceLen * COVER };
+      // learn how your head compares to your shoulder width, for when the face is lost
+      if (poseLen > 1) { const r = faceLen / poseLen; this.headToShoulders = this.headToShoulders ? this.headToShoulders + (r - this.headToShoulders) * 0.05 : r; }
+    } else if (P) {
+      const eL = P[2], eR = P[5];
+      target = { eye: { x: (eL.x + eR.x) / 2 * W, y: (eL.y + eR.y) / 2 * H }, len: poseLen * (this.headToShoulders || 0.62) * COVER };
     }
-    const s = target.len / heroHead;
+    let s = target.len / heroHead;
     const k = this._alpha(60), f = this.fit;
+    // a single bad frame (face half out of view, a hand over it) can't suddenly blow the hero up or shrink it
+    if (f) s = Math.min(f.s * 1.08, Math.max(f.s / 1.08, s));
     this.fit = f ? { s: f.s + (s - f.s) * k, x: f.x + (target.eye.x - f.x) * k, y: f.y + (target.eye.y - f.y) * k }
                  : { s, x: target.eye.x, y: target.eye.y };
 
