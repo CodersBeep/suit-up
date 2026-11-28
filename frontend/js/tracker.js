@@ -22,6 +22,7 @@ function maskCanvas() {
 export class Tracker {
   constructor() {
     this.hands = [];         // array of 21-point hands
+    this.handsWorld = [];    // same hands in 3D metres (same order)
     this.pose = null;        // 33 points
     this.face = null;        // 478 points
     this.person = maskCanvas(); // alpha = person
@@ -100,7 +101,11 @@ export class Tracker {
     this.frame++;
     const f = this.frame % 4;
     try {
-      if (f % 2 === 0) this.hands = this.handLm.detectForVideo(video, now).landmarks || [];
+      if (f % 2 === 0) {
+        const r = this.handLm.detectForVideo(video, now);
+        this.hands = r.landmarks || [];
+        this.handsWorld = r.worldLandmarks || [];   // 3D, metres — drives the 3D heroes' hands + fingers
+      }
       else if (f === 1) {
         const r = this.poseLm.detectForVideo(video, now);
         this.pose = r.landmarks?.[0] || null;

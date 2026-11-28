@@ -2,73 +2,108 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Suit Up</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Suit Up: become a hero between your hands</title>
+<meta name="description" content="Raise both open palms and the space between your hands becomes a live superhero, right in your browser camera. Record a clip and share it.">
+<meta name="theme-color" content="#0b0b12">
+<meta property="og:title" content="Suit Up">
+<meta property="og:description" content="Raise both open palms and the space between your hands becomes a live superhero.">
+<meta property="og:type" content="website">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23ff3d8b'/%3E%3Cpath d='M9 9h14v14H9z' fill='none' stroke='%23fff' stroke-width='3'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
 <main>
-  <section class="card">
-    <div>
-      <h1>Suit Up</h1>
-      <p class="sub">Raise both open palms — the space between your hands turns you into a hero. Live.</p>
+  <!-- the camera stage comes first in the markup so phones show it before the controls -->
+  <section class="stage" id="stage" aria-label="Camera">
+    <canvas id="out" width="540" height="960"></canvas>
+
+    <div class="hud">
+      <span class="chip" id="cTrack" hidden>tracking</span>
+      <span class="chip" id="cFps" hidden>– fps</span>
+    </div>
+    <span class="chip rec-chip" id="recChip" hidden><b></b><span id="recTime">0:00</span></span>
+
+    <div class="coach" id="coach" role="status" aria-live="polite" hidden></div>
+    <div class="countdown" id="countdown" aria-hidden="true" hidden></div>
+
+    <div class="stage-bar" id="stageBar" hidden>
+      <div class="seg" role="group" aria-label="Reveal">
+        <button type="button" data-mode="window" aria-pressed="true">Hand window</button>
+        <button type="button" data-mode="full" aria-pressed="false">Full suit</button>
+      </div>
+      <button type="button" class="rec-btn" id="rec" aria-label="Record a clip"><i></i></button>
+      <button type="button" class="icon-btn" id="fs" aria-label="Full screen">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      </button>
     </div>
 
-    <div>
-      <label>1 · Pick your hero</label>
-      <div class="heroes" id="heroes">
-        <button class="hero on" data-id="spiderman"><i style="background:linear-gradient(135deg,#c4142b 55%,#1c3f9e 55%)"></i>Spider-Man<small></small><kbd>1</kbd></button>
-        <button class="hero" data-id="spiderwoman"><i style="background:linear-gradient(135deg,#efeff4 55%,#ff4fa3 55%)"></i>Spider-Woman<small></small><kbd>2</kbd></button>
-        <button class="hero" data-id="ironman"><i style="background:linear-gradient(135deg,#a10f1c 55%,#d8a321 55%)"></i>Iron Man<small></small><kbd>3</kbd></button>
+    <div class="intro" id="intro">
+      <div class="intro-body">
+        <h1>Suit Up</h1>
+        <p class="lead">Raise both open palms. The space between your hands turns you into a hero, live.</p>
+        <ol class="steps">
+          <li><b>1</b>Stand about 1.5 m back so your shoulders and hands are in frame</li>
+          <li><b>2</b>Raise both open palms to open the hero window</li>
+          <li><b>3</b>Press record, then share the clip</li>
+        </ol>
+        <button type="button" id="start" class="btn primary xl" disabled>Start camera</button>
+        <div class="progress" id="progress" aria-hidden="true"><i></i></div>
+        <p id="msg" class="msg" role="status" aria-live="polite">Loading motion capture…</p>
+        <p class="fine">Tracking runs on your device. Your camera never leaves it unless you save a clip.</p>
       </div>
+    </div>
+  </section>
+
+  <aside class="panel">
+    <div class="group">
+      <h2>Hero</h2>
+      <div class="heroes" id="heroes" role="group" aria-label="Hero"></div>   <!-- built from heroes.js -->
     </div>
 
     <div class="row">
-      <div>
-        <label>Reveal</label>
-        <select id="mode">
-          <option value="window">Hand window</option>
-          <option value="full">Full suit</option>
-        </select>
-      </div>
-      <div>
-        <label>Background</label>
+      <div class="group">
+        <label for="world">Background</label>
         <select id="world">
           <option value="auto">Hero scene</option>
           <option value="nyc">NYC at night</option>
           <option value="corridor">Sci-fi corridor</option>
           <option value="reactor">Reactor chamber</option>
-          <option value="blur">My room (blurred)</option>
+          <option value="blur">My room, blurred</option>
           <option value="room">My room</option>
         </select>
       </div>
-    </div>
-    <div>
-      <label>Format</label>
-      <select id="format">
-        <option value="9:16">9:16 — Reels / Shorts</option>
-        <option value="16:9">16:9 — Landscape</option>
-      </select>
+      <div class="group">
+        <label for="format">Format</label>
+        <select id="format">
+          <option value="9:16">9:16 Reels</option>
+          <option value="16:9">16:9 Landscape</option>
+        </select>
+      </div>
     </div>
 
-    <button id="start" class="primary" disabled>2 · Start camera</button>
-    <button id="rec" disabled>● Record</button>
-    <div id="clip" hidden>
-      <label>Your clip</label>
-      <input id="clipLink" readonly>
-      <div class="row"><button id="copy">Copy link</button><a id="dl" class="btn" download>Download</a></div>
+    <div class="clip" id="clip" hidden>
+      <h2>Your clip</h2>
+      <video id="clipVideo" playsinline loop muted controls></video>
+      <div class="row">
+        <button type="button" class="btn primary" id="share" hidden>Share clip</button>
+        <a id="dl" class="btn" download>Download</a>
+      </div>
+      <div class="link-row">
+        <input id="clipLink" readonly aria-label="Share link" value="">
+        <button type="button" class="btn" id="copy" disabled>Copy link</button>
+      </div>
     </div>
-    <div id="msg">Loading motion capture…</div>
-    <div class="hint">Tips: stand ~1.5m back so shoulders + hands are in frame · good front light · <kbd>Space</kbd> toggles full suit</div>
-  </section>
 
-  <section class="stage">
-    <canvas id="out" width="540" height="960"></canvas>
-    <div class="hud">
-      <span class="chip" id="cFps">– fps</span>
-      <span class="chip" id="cTrack">tracking: –</span>
+    <div class="group moves">
+      <h2>Moves</h2>
+      <ul>
+        <li><kbd>✋✋</kbd>Both palms open: hero window</li>
+        <li id="moveHint"></li>
+      </ul>
+      <p class="keys"><kbd>1</kbd>–<kbd>3</kbd> hero · <kbd>Space</kbd> full suit · <kbd>R</kbd> record</p>
     </div>
-  </section>
+  </aside>
 </main>
 <!-- not display:none — iOS Safari stops updating hidden videos, which froze the camera -->
 <video id="cam" playsinline muted autoplay style="position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none"></video>

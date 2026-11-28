@@ -118,10 +118,11 @@ function spider(g, c, size, angle, color) {
   g.restore();
 }
 
-// ---------- characters ----------
-export const CHARACTERS = {
+// ---------- drawn suits (fallback when a hero has no 3D model or photo) ----------
+// Hero names, colours, scenes and powers live in heroes.js; this file only paints.
+export const DRAWN = {
   spiderman: {
-    name: "Spider-Man", scene: "nyc", accent: "#e23636", glow: "#3d7bff", shade: 0.8,
+    shade: 0.8,
     paint(g, r) {
       const { W, H, body: b, head: hd } = r;
       g.fillStyle = "#c4142b"; g.fillRect(0, 0, W, H);
@@ -160,7 +161,7 @@ export const CHARACTERS = {
   },
 
   spiderwoman: {
-    name: "Spider-Woman", scene: "nyc", accent: "#ff4fa3", glow: "#9b5cff", shade: 0.7,
+    shade: 0.7,
     paint(g, r) {
       const { W, H, body: b, head: hd } = r;
       g.fillStyle = "#efeff4"; g.fillRect(0, 0, W, H);
@@ -211,7 +212,7 @@ export const CHARACTERS = {
   },
 
   ironman: {
-    name: "Iron Man", scene: "corridor", accent: "#ffc23d", glow: "#ff3b3b", shade: 0.62, metal: true,
+    shade: 0.62, metal: true,
     paint(g, r) {
       const { W, H, body: b, head: hd } = r;
       g.fillStyle = "#a10f1c"; g.fillRect(0, 0, W, H);

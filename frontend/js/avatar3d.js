@@ -22,7 +22,12 @@ const BIPED = {
   Bip001_Spine: "Spine", Bip001_Neck: "Neck", Bip001_Head: "Head",
   Bip001_L_UpperArm: "LeftArm", Bip001_L_Forearm: "LeftForeArm", Bip001_L_Hand: "LeftHand", Bip001_L_Finger2: "LeftHandMiddle1",
   Bip001_R_UpperArm: "RightArm", Bip001_R_Forearm: "RightForeArm", Bip001_R_Hand: "RightHand", Bip001_R_Finger2: "RightHandMiddle1",
+  // Biped fingers are one bone each: 0 thumb … 4 pinky
+  Bip001_L_Finger0: "LeftHandThumb1", Bip001_L_Finger1: "LeftHandIndex1", Bip001_L_Finger3: "LeftHandRing1", Bip001_L_Finger4: "LeftHandPinky1",
+  Bip001_R_Finger0: "RightHandThumb1", Bip001_R_Finger1: "RightHandIndex1", Bip001_R_Finger3: "RightHandRing1", Bip001_R_Finger4: "RightHandPinky1",
 };
+// finger -> MediaPipe hand landmarks (base knuckle … tip). Bone j points from landmark j to j+1.
+const FINGERS = [["Thumb", [1, 2, 3, 4]], ["Index", [5, 6, 7, 8]], ["Middle", [9, 10, 11, 12]], ["Ring", [13, 14, 15, 16]], ["Pinky", [17, 18, 19, 20]]];
 // MediaPipe world (x right, y down, z away-from-camera is +) -> three.js (x right, y up, z toward camera)
 const world = p => new THREE.Vector3(p.x, -p.y, -p.z);
 const vis = p => (p.visibility ?? 1) > 0.5;
@@ -53,7 +58,7 @@ export async function detectRigPose(obj, tracker) {
   cam.position.set(c.x, c.y, c.z + 1000); cam.lookAt(c);
   r.render(sc, cam);
   const img = new Image(); img.src = r.domElement.toDataURL("image/png"); await img.decode();
-  r.dispose(); sc.remove(obj); if (parent) parent.add(obj);
+  r.dispose(); r.forceContextLoss(); sc.remove(obj); if (parent) parent.add(obj);
   const P = (await tracker.analyzeImage(img)).pose;
   if (!P) throw new Error("auto-rig: couldn't find a body in the model render");
   return P.map(p => ({ x: p.x, y: p.y }));
@@ -146,6 +151,24 @@ function ironManMaterials(obj, bones) {
   });
 }
 
+// ---------- one WebGL renderer for every hero ----------
+// Each WebGLRenderer is its own GL context; iOS allows only a few and drops the oldest, so heroes share one.
+// No preserveDrawingBuffer: the compositor copies the canvas in the same frame it's rendered, which is
+// allowed without it, and skipping it saves a full-frame GPU copy every frame on mobile.
+let _shared = null;
+function shared() {
+  if (_shared) return _shared;
+  const renderer = new THREE.WebGLRenderer({ canvas: document.createElement("canvas"), alpha: true, antialias: true });
+  renderer.setPixelRatio(1);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.setClearColor(0x000000, 0);
+  // soft studio reflections so metal (Iron Man) reads as metal — built once, shared by all scenes
+  const pm = new THREE.PMREMGenerator(renderer);
+  const environment = pm.fromScene(new RoomEnvironment(), 0.04).texture;
+  pm.dispose();
+  return (_shared = { renderer, environment });
+}
+
 export class Avatar3D {
   // cfg: { model, texture?, autoRig?, style? }
   static async load(cfg, tracker) {
@@ -176,16 +199,12 @@ export class Avatar3D {
   }
 
   constructor(obj, bones = null) {
-    this.canvas = document.createElement("canvas");
-    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, alpha: true, antialias: true, preserveDrawingBuffer: true });
-    this.renderer.setPixelRatio(1);
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.setClearColor(0x000000, 0);
+    const { renderer, environment } = shared();
+    this.renderer = renderer;
+    this.canvas = renderer.domElement;
 
     this.scene = new THREE.Scene();
-    // soft studio reflections so metal (Iron Man) reads as metal
-    const pm = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environment = environment;
     this.scene.add(new THREE.HemisphereLight(0xffffff, 0x404050, 1.6));
     const key = new THREE.DirectionalLight(0xffffff, 2.2); key.position.set(0.4, 1, 1.2); this.scene.add(key);
     const rim = new THREE.DirectionalLight(0x88aaff, 1.0); rim.position.set(-1, 0.5, -1); this.scene.add(rim);
@@ -224,6 +243,24 @@ export class Avatar3D {
     }
     this.rest.Spine = { q: wq("Spine"), lat: wp("LeftArm").sub(wp("RightArm")).normalize(), up: wp("Neck").sub(wp("Spine")).normalize() };
     this.rest.Head = { q: wq("Head") };
+
+    // fingers (skinned rigs only — auto-rigged armour has no finger parts)
+    this.fingers = [];
+    if (!bones) for (const side of ["Left", "Right"]) {
+      for (const [F, idx] of FINGERS) for (let j = 0; j < 3; j++) {
+        const n = `${side}Hand${F}${j + 1}`, bone = this.b[n];
+        const child = bone?.children.find(c => c.isBone || /Finger|Hand|Nub|End/i.test(c.name));
+        if (!child) continue;
+        const d = child.getWorldPosition(new THREE.Vector3()).sub(wp(n));
+        if (d.lengthSq() < 1e-12) continue;
+        this.rest[n] = { q: wq(n), dir: d.normalize(), local: bone.quaternion.clone() };
+        this.fingers.push({ side, name: n, a: idx[j], b: idx[j + 1] });
+      }
+      // full hand orientation (incl. twist) when the rig has index + pinky + middle knuckles
+      const k = f => this.b[`${side}Hand${f}1`];
+      if (k("Index") && k("Pinky") && k("Middle"))
+        this.rest[`${side}HandBasis`] = basisQuat(wp(`${side}HandIndex1`).sub(wp(`${side}HandPinky1`)), wp(`${side}HandMiddle1`).sub(wp(`${side}Hand`)));
+    }
     this.restBasis = { Spine: basisQuat(this.rest.Spine.lat, this.rest.Spine.up), Head: basisQuat(new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0)) };    // relaxed arm direction (used when an arm isn't visible): hanging down, slightly out
     this.relaxed = { Left: new THREE.Vector3(0.18, -1, 0).normalize(), Right: new THREE.Vector3(-0.18, -1, 0).normalize() };
     this.fit = null;
@@ -244,8 +281,34 @@ export class Avatar3D {
     this._setWorld(this.b[boneName], q);
   }
 
+  // which tracked hand belongs to which arm: nearest pose wrist in the image
+  _sideHands(tracker) {
+    const P = tracker.pose, out = {};
+    if (!P) return out;
+    tracker.hands.forEach((h, i) => {
+      const Hw = tracker.handsWorld?.[i];
+      if (!Hw) return;
+      const dl = Math.hypot(h[0].x - P[L_WR].x, h[0].y - P[L_WR].y), dr = Math.hypot(h[0].x - P[R_WR].x, h[0].y - P[R_WR].y);
+      const side = dl < dr ? "Left" : "Right";
+      if (Math.min(dl, dr) < 0.2 && !out[side]) out[side] = Hw;
+    });
+    return out;
+  }
+
+  // hand + fingers from the hand tracker (much finer than the body tracker's wrist)
+  _hand(side, Hw) {
+    const v = i => world(Hw[i]);
+    const basis = this.rest[`${side}HandBasis`];
+    if (basis) {
+      const q = basisQuat(v(5).sub(v(17)), v(9).sub(v(0))).multiply(basis.clone().invert()).multiply(this.rest[`${side}Hand`].q);
+      this._setWorld(this.b[`${side}Hand`], q);
+    } else this._aim(`${side}Hand`, v(9).sub(v(0)));
+    for (const f of this.fingers) if (f.side === side) this._aim(f.name, v(f.b).sub(v(f.a)));
+  }
+
   _pose(tracker, W, H) {
     const P = tracker.pose, Pw = tracker.poseWorld, F = tracker.face;
+    const hands = this._sideHands(tracker);
 
     // torso: shoulder line + spine direction
     if (P && Pw) {
@@ -274,16 +337,26 @@ export class Avatar3D {
         const hand = ok2 ? world(Pw[pi]).add(world(Pw[ix])).multiplyScalar(0.5).sub(world(Pw[wr])) : this.relaxed[side];
         this._aim(`${side}Arm`, upper);
         this._aim(`${side}ForeArm`, fore);
-        this._aim(`${side}Hand`, hand);
+        if (hands[side]) this._hand(side, hands[side]);
+        else this._aim(`${side}Hand`, hand);
       }
     }
+    // fingers of an untracked hand ease back to their rest pose
+    for (const f of this.fingers) if (!hands[f.side]) { const b = this.b[f.name]; b.quaternion.slerp(this.rest[f.name].local, 0.15); b.updateMatrixWorld(true); }
   }
 
   // canvas (W×H, transparent) with the posed hero drawn over you, or null if you're not tracked
   render(tracker, W, H) {
-    if (!tracker.face && !tracker.pose) return this.fit ? this.canvas : null;
-    if (this.canvas.width !== W || this.canvas.height !== H) {
-      this.renderer.setSize(W, H, false);
+    if (!tracker.face && !tracker.pose) {
+      // tracking dropped for a moment: redraw the last pose (the shared canvas isn't kept between frames)
+      if (!this.fit) return null;
+      if (this.canvas.width !== W || this.canvas.height !== H) this.renderer.setSize(W, H, false);
+      this.renderer.render(this.scene, this.camera);
+      return this.canvas;
+    }
+    // the renderer + canvas are shared by every hero; only one hero renders per frame
+    if (this.canvas.width !== W || this.canvas.height !== H) this.renderer.setSize(W, H, false);
+    if (this.camera.right !== W || this.camera.bottom !== -H) {
       Object.assign(this.camera, { left: 0, right: W, top: 0, bottom: -H }); this.camera.updateProjectionMatrix();
     }
 

@@ -1,7 +1,9 @@
 // Renders each frame: live video + (costume + world) revealed inside the hand window.
 // Work happens in raw (un-mirrored) camera coordinates; the final blit mirrors + crops.
-import { makeRig, CHARACTERS } from "./costumes.js";
+import { makeRig } from "./costumes.js";
+import { HEROES } from "./heroes.js";
 import { palmOpen } from "./gestures.js";
+import { Effects } from "./effects.js";
 
 const canvas = (w, h) => { const c = document.createElement("canvas"); c.width = w; c.height = h; return c; };
 const lerpPt = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
@@ -53,6 +55,7 @@ export class Compositor {
     this.open = 0;        // 0 closed … 1 fully open
     this.full = 0;        // full-suit blend
     this.worldKind = null; this.world = null;
+    this.fx = new Effects();   // web-shooters / repulsors
   }
 
   resize(vw, vh, format) {
@@ -109,7 +112,7 @@ export class Compositor {
 
   render(video, tracker, opts, dt) {
     const { W, H, r } = this;
-    const ch = CHARACTERS[opts.character];
+    const ch = HEROES[opts.character];
     // "auto" = this hero's own scene; photo worlds may still be loading, so keep retrying until ready
     const kind = opts.world === "auto" ? (ch.scene || "blur") : opts.world;
     if (this.worldKind !== kind || (!this.world && BACKGROUNDS[kind])) { this.worldKind = kind; this.world = makeWorld(kind, W, H); }
@@ -180,6 +183,10 @@ export class Compositor {
         this._edge(q, ch, e);
       }
     }
+
+    // --- hero powers (webs / repulsors), on top of everything so they're recorded too
+    this.fx.update(tracker, opts, W, H, dt);
+    this.fx.draw(r, W, H);
 
     // --- final: mirror (selfie view) + crop to format
     const o = this.octx, ow = this.out.width, sx = (W - ow) / 2;
