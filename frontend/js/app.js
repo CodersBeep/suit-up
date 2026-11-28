@@ -1,6 +1,6 @@
 import { Tracker } from "./tracker.js";
 import { Compositor } from "./compositor.js";
-import { HEROES } from "./heroes.js";
+import { HEROES, avatarConfig } from "./heroes.js";
 import { palmOpen } from "./gestures.js";
 import { health, uploadClip } from "./api.js";
 import { HeroTexture } from "./texture.js";
@@ -15,23 +15,31 @@ const COUNTDOWN_S = 3;
 
 const tracker = new Tracker();
 const comp = new Compositor($("out"));
-const opts = { character: "spiderman", mode: "window", world: "auto", format: "9:16" };
+const opts = { character: HEROES.spiderman ? "spiderman" : Object.keys(HEROES)[0], mode: "window", world: "auto", format: "9:16" };
 let ready = false, running = false;
-window.suit = { tracker, comp, opts };   // debug handle
+window.suit = { tracker, comp, opts, HEROES };   // debug handle
 
 const msg = (t, err = false) => { $("msg").textContent = t; $("msg").classList.toggle("err", err); };
-const BOOT_STEPS = ["hands", "body", "face", "segmentation", "hero"];
+const BOOT_STEPS = ["hands", "body", "face", "hero"];
 const progress = step => { $("progress").firstElementChild.style.width = `${100 * (BOOT_STEPS.indexOf(step) + 1) / (BOOT_STEPS.length + 1)}%`; };
 
-// ---------- heroes load on demand (each 3D model is several MB — phones shouldn't download all of them) ----------
+// ---------- heroes load on demand; only a few stay in GPU memory ----------
+// Picking or prefetching a hero downloads it (once — the service worker keeps the files). At most
+// MAX_LIVE heroes stay loaded; the least recently used one (never the current hero) is freed, so
+// trying many heroes on a phone doesn't run out of GPU memory. Suit heroes share one base body.
+const MAX_LIVE = 3;
 const loading = {};
+let live = [];   // loaded hero ids, least recently used first
 const badge = id => document.querySelector(`.heroes [data-id=${id}] small`);
+const kindTag = h => (h.model || h.suit ? "3D" : "");
+
 function loadHero(id) {
   return loading[id] ||= (async () => {
     const ch = HEROES[id];
     badge(id)?.classList.add("busy");
-    if (ch.model) {
-      try { ch.avatar = await Avatar3D.load(ch.model, tracker); }
+    const cfg = avatarConfig(ch);
+    if (cfg) {
+      try { ch.avatar = await Avatar3D.load(cfg, tracker); }
       catch (e) { console.warn("3D model", id, e); }
     }
     if (!ch.avatar && ch.photo) {
@@ -41,8 +49,32 @@ function loadHero(id) {
     tracker.releaseImageTasks();   // free the still-image detectors once the reference is prepared
     const b = badge(id);
     if (b) { b.classList.remove("busy"); b.textContent = ch.avatar ? "3D" : ch.tex ? "photo" : "drawn"; }
+    touch(id);
   })();
 }
+
+function touch(id) {
+  if (!loading[id]) return;
+  live = live.filter(x => x !== id).concat(id);
+  while (live.length > MAX_LIVE) {
+    const old = live.find(x => x !== opts.character);
+    if (!old) break;
+    unload(old);
+  }
+}
+
+function unload(id) {
+  const ch = HEROES[id];
+  ch.avatar?.dispose();
+  ch.avatar = ch.tex = null;
+  delete loading[id];
+  live = live.filter(x => x !== id);
+  const b = badge(id); if (b) b.textContent = kindTag(ch);
+}
+
+// start downloading a hero the moment the pointer or focus lands on it, so the switch feels instant
+window.suit.heroes = { loadHero: id => loadHero(id), pickHero: id => pickHero(id), live: () => [...live] };
+const prefetch = id => { if (ready && !loading[id]) loadHero(id); };
 
 // ---------- controls ----------
 function showHero(id) {
@@ -50,6 +82,7 @@ function showHero(id) {
   document.querySelectorAll(".heroes button").forEach(b => b.setAttribute("aria-pressed", b.dataset.id === id));
   document.documentElement.style.setProperty("--hero", ch.accent);
   $("moveHint").innerHTML = "";
+  $("moveHint").hidden = !ch.move;
   if (ch.move) { const k = document.createElement("kbd"); k.textContent = ch.power === "web" ? "🤘" : "✋"; $("moveHint").append(k, ch.move); }
 }
 async function pickHero(id) {
@@ -57,18 +90,36 @@ async function pickHero(id) {
   opts.character = id; showHero(id); coach.heroAt = performance.now();
   if (!ready) return;   // boot loads the selected hero
   await loadHero(id);
+  touch(id);
 }
-Object.values(HEROES).forEach((h, i) => {
+
+// picker: built from heroes.json — thumbnail (or colour swatch), name, 3D tag, shortcut key
+const heroIds = Object.keys(HEROES);
+heroIds.forEach((id, i) => {
+  const h = HEROES[id];
   const b = document.createElement("button");
-  b.type = "button"; b.dataset.id = h.id;
-  const icon = document.createElement("i");
-  icon.style.background = `linear-gradient(135deg,${h.swatch[0]} 55%,${h.swatch[1]} 55%)`;
-  const tag = document.createElement("small"); tag.textContent = h.model ? "3D" : "";
+  b.type = "button"; b.dataset.id = id; b.dataset.name = h.name.toLowerCase();
+  let icon;
+  if (h.thumb) { icon = document.createElement("img"); icon.src = h.thumb; icon.alt = ""; icon.loading = "lazy"; icon.decoding = "async"; }
+  else { icon = document.createElement("i"); icon.style.background = `linear-gradient(135deg,${h.swatch[0]} 55%,${h.swatch[1]} 55%)`; }
+  const label = document.createElement("span"); label.textContent = h.name;
+  const tag = document.createElement("small"); tag.textContent = kindTag(h);
   const key = document.createElement("kbd"); key.textContent = i < 9 ? i + 1 : "";
-  b.append(icon, h.name, tag, key);
-  b.onclick = () => pickHero(h.id);
+  b.append(icon, label, tag, key);
+  b.onclick = () => pickHero(id);
+  b.onpointerenter = b.onfocus = () => prefetch(id);
   $("heroes").append(b);
 });
+// many heroes: a search box and a scrolling list
+if (heroIds.length > 8) {
+  $("heroSearch").hidden = false;
+  $("heroes").classList.add("many");
+  $("heroSearch").oninput = e => {
+    const q = e.target.value.trim().toLowerCase();
+    document.querySelectorAll(".heroes button").forEach(b => (b.hidden = q && !b.dataset.name.includes(q)));
+  };
+}
+$("heroKeys").textContent = heroIds.length > 1 ? `${heroIds.length < 9 ? `1–${heroIds.length}` : "1–9"}` : "1";
 showHero(opts.character);
 
 function setMode(m) {
@@ -91,6 +142,9 @@ addEventListener("keydown", e => {
   if (e.code === "Space") { e.preventDefault(); setMode(opts.mode === "full" ? "window" : "full"); }
   if (e.code === "KeyR") recToggle();
 });
+
+// ---------- offline cache for the heavy downloads (see sw.js) ----------
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(e => console.warn("service worker", e));
 
 // ---------- boot ----------
 (async () => {

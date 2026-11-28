@@ -58,6 +58,7 @@
   <aside class="panel">
     <div class="group">
       <h2>Hero</h2>
+      <input type="search" id="heroSearch" placeholder="Search heroes" aria-label="Search heroes" hidden>
       <div class="heroes" id="heroes" role="group" aria-label="Hero"></div>   <!-- built from heroes.js -->
     </div>
 
@@ -101,7 +102,7 @@
         <li><kbd>✋✋</kbd>Both palms open: hero window</li>
         <li id="moveHint"></li>
       </ul>
-      <p class="keys"><kbd>1</kbd>–<kbd>3</kbd> hero · <kbd>Space</kbd> full suit · <kbd>R</kbd> record</p>
+      <p class="keys"><kbd id="heroKeys">1–3</kbd> hero · <kbd>Space</kbd> full suit · <kbd>R</kbd> record</p>
     </div>
   </aside>
 </main>
@@ -109,7 +110,7 @@
 <video id="cam" playsinline muted autoplay style="position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none"></video>
 <script type="importmap">
 { "imports": {
-    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js",
     "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
 } }
 </script>

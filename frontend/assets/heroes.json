@@ -1,0 +1,63 @@
+{
+  "base": "assets/base/body.glb?v=59c3c76a",
+  "heroes": {
+    "spiderman": {
+      "id": "spiderman",
+      "name": "Spider-Man",
+      "swatch": [
+        "#c4142b",
+        "#1c3f9e"
+      ],
+      "scene": "nyc",
+      "accent": "#e23636",
+      "glow": "#3d7bff",
+      "power": "web",
+      "move": "Fold your middle and ring fingers, keep index and pinky up 🤘 to shoot webs",
+      "photo": "assets/heroes/spiderman/photo.jpg?v=bb33d016",
+      "suit": {
+        "texture": "assets/heroes/spiderman/suit.webp?v=e80d6ff2"
+      },
+      "thumb": "assets/heroes/spiderman/thumb.webp?v=a8cf0044"
+    },
+    "spiderwoman": {
+      "id": "spiderwoman",
+      "name": "Spider-Woman",
+      "swatch": [
+        "#efeff4",
+        "#ff4fa3"
+      ],
+      "scene": "nyc",
+      "accent": "#ff4fa3",
+      "glow": "#9b5cff",
+      "power": "web",
+      "move": "Fold your middle and ring fingers, keep index and pinky up 🤘 to shoot webs",
+      "model": {
+        "model": "assets/heroes/spiderwoman/model.glb?v=8aa48d6d",
+        "texture": "assets/heroes/spiderwoman/texture.webp?v=96025e73"
+      },
+      "photo": "assets/heroes/spiderwoman/photo.jpg?v=985fd045",
+      "thumb": "assets/heroes/spiderwoman/thumb.webp?v=a3899c55"
+    },
+    "ironman": {
+      "id": "ironman",
+      "name": "Iron Man",
+      "swatch": [
+        "#a10f1c",
+        "#d8a321"
+      ],
+      "scene": "corridor",
+      "accent": "#ffc23d",
+      "glow": "#ff3b3b",
+      "power": "repulsor",
+      "move": "Hold up one open palm to charge a repulsor, keep it there to fire",
+      "model": {
+        "model": "assets/models/ironman/ironman.glb",
+        "autoRig": true,
+        "rig": "assets/models/ironman/rig.json",
+        "style": "ironman"
+      },
+      "photo": "assets/heroes/ironman.jpg",
+      "thumb": "assets/heroes/ironman-thumb.webp?v=aba661d4"
+    }
+  }
+}

@@ -1,4 +1,4 @@
-// Motion capture: hands, body pose, face mesh and a person/hair/face segmentation mask.
+// Motion capture: hands, body pose, face mesh, and (only when needed) a person segmentation mask.
 // All landmarks are kept in normalised, UN-mirrored video coordinates.
 import { FilesetResolver, HandLandmarker, PoseLandmarker, FaceLandmarker, ImageSegmenter }
   from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
@@ -9,10 +9,21 @@ const MODELS = {
   hand: `${G}/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task`,
   pose: `${G}/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task`,
   face: `${G}/face_landmarker/face_landmarker/float16/1/face_landmarker.task`,
-  seg:  `${G}/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite`,
+  // person-vs-background only (0.25 MB). Was selfie_multiclass (16 MB) but only its background mask was used.
+  seg:  `${G}/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite`,
 };
 
 const smooth = v => { const k = Math.min(1, Math.max(0, (v - 0.25) / 0.5)); return k * k * (3 - 2 * k); };
+
+// 0..1 "is a person" per pixel. selfie_segmenter gives one mask (person); multi-class models give
+// background first — handle both so the model can be swapped without touching the callers.
+function personConfidence(r) {
+  const masks = r.confidenceMasks;
+  if (masks.length === 1) return masks[0].getAsFloat32Array();
+  const bg = masks[0].getAsFloat32Array(), out = new Float32Array(bg.length);
+  for (let i = 0; i < bg.length; i++) out[i] = 1 - bg[i];
+  return out;
+}
 
 function maskCanvas() {
   const c = document.createElement("canvas");
@@ -40,13 +51,19 @@ export class Tracker {
       this.poseLm = await PoseLandmarker.createFromOptions(fs, { baseOptions: base(MODELS.pose), runningMode: "VIDEO", numPoses: 1 });
       progress("face");
       this.faceLm = await FaceLandmarker.createFromOptions(fs, { baseOptions: base(MODELS.face), runningMode: "VIDEO", numFaces: 1 });
-      progress("segmentation");
-      this.seg = await ImageSegmenter.createFromOptions(fs, { baseOptions: base(MODELS.seg), runningMode: "VIDEO",
-        outputConfidenceMasks: true, outputCategoryMask: false });
     };
     try { await build("GPU"); this.delegate = "GPU"; }
     catch (e) { console.warn("GPU delegate failed, falling back to CPU", e); await build("CPU"); this.delegate = "CPU"; }
     this.fs = fs;
+  }
+
+  // The person segmenter is only needed for the drawn-suit fallback and for cutting out hero photos,
+  // so it's created the first time one of those asks for it, never at boot.
+  async segmenter() {
+    return this._seg ||= ImageSegmenter.createFromOptions(this.fs, {
+      baseOptions: { modelAssetPath: MODELS.seg, delegate: this.delegate }, runningMode: "VIDEO",
+      outputConfidenceMasks: true, outputCategoryMask: false,
+    }).then(s => (this.seg = s));
   }
 
   // Still-image (IMAGE mode) detectors for hero references. VIDEO-mode detectors carry tracking
@@ -81,11 +98,12 @@ export class Tracker {
     const face = it.face.detect(img).faceLandmarks?.[0] || null;
     const hands = it.hand.detect(img).landmarks || [];
     let mask = null;
-    this.seg.segmentForVideo(img, t(), r => {
-      const bg = r.confidenceMasks[0], w = bg.width, h = bg.height, a = bg.getAsFloat32Array();
+    const seg = await this.segmenter();
+    seg.segmentForVideo(img, t(), r => {
+      const m = r.confidenceMasks[0], w = m.width, h = m.height, a = personConfidence(r);
       mask = document.createElement("canvas"); mask.width = w; mask.height = h;
       const g = mask.getContext("2d"), im = g.createImageData(w, h);
-      for (let i = 0; i < a.length; i++) { im.data[i * 4] = im.data[i * 4 + 1] = im.data[i * 4 + 2] = 255; im.data[i * 4 + 3] = smooth(1 - a[i]) * 255; }
+      for (let i = 0; i < a.length; i++) { im.data[i * 4] = im.data[i * 4 + 1] = im.data[i * 4 + 2] = 255; im.data[i * 4 + 3] = smooth(a[i]) * 255; }
       g.putImageData(im, 0, 0);
       r.confidenceMasks.forEach(m => m.close());
     });
@@ -114,19 +132,19 @@ export class Tracker {
     } catch (e) { console.warn("tracking", e); }
 
     if (needMask && f % 2 === 1) {
-      try { this.seg.segmentForVideo(video, now, r => this._readMask(r)); }
+      if (!this.seg) { if (!this._segAsked) { this._segAsked = true; this.segmenter().catch(e => console.warn("segmenter", e)); } }   // loads once; used when ready
+      else try { this.seg.segmentForVideo(video, now, r => this._readMask(r)); }
       catch (e) { console.warn("segment", e); }
     }
   }
 
   _readMask(r) {
-    // multiclass confidence masks: 0 background, 1 hair, 2 body-skin, 3 face-skin, 4 clothes, 5 other
-    const bg = r.confidenceMasks[0];
-    const w = bg.width, h = bg.height, a = bg.getAsFloat32Array();
+    const m = r.confidenceMasks[0];
+    const w = m.width, h = m.height, a = personConfidence(r);
     const { c, g } = this.person;
     if (c.width !== w) { c.width = w; c.height = h; this._img = g.createImageData(w, h); this._img.data.fill(255); }
     const d = this._img.data;
-    for (let i = 0; i < a.length; i++) d[i * 4 + 3] = smooth(1 - a[i]) * 255;
+    for (let i = 0; i < a.length; i++) d[i * 4 + 3] = smooth(a[i]) * 255;
     g.putImageData(this._img, 0, 0);
     this.maskReady = true;
     r.confidenceMasks.forEach(m => m.close());

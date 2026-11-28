@@ -14,12 +14,17 @@ export const BACKGROUNDS = {
   corridor: "assets/backgrounds/scifi-corridor.jpg",
   reactor: "assets/backgrounds/reactor.jpg",
 };
+// loaded the first time a background is used, not all up front
 const photos = {};
-for (const [k, src] of Object.entries(BACKGROUNDS)) { const i = new Image(); i.src = src; photos[k] = i; }
+const photo = kind => {
+  if (!BACKGROUNDS[kind]) return null;
+  if (!photos[kind]) { const i = new Image(); i.decoding = "async"; i.src = BACKGROUNDS[kind]; photos[kind] = i; }
+  return photos[kind];
+};
 
 // cover-fit the photo to the frame. The frame is drawn mirrored at the end, so pre-mirror the photo to keep it the right way round.
 function makeWorld(kind, W, H) {
-  const img = photos[kind];
+  const img = photo(kind);
   if (!img || !img.complete || !img.naturalWidth) return null;
   const c = canvas(W, H), g = c.getContext("2d");
   const s = Math.max(W / img.naturalWidth, H / img.naturalHeight);

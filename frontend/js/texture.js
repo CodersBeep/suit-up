@@ -62,7 +62,7 @@ export class HeroTexture {
     const info = await tracker.analyzeImage(img);
     // optional hand-placed keypoints (<hero>.json) for references the detector can't read (statues, helmets)
     try {
-      const r = await fetch(url.replace(/\.\w+$/, ".json"));
+      const r = await fetch(url.split("?")[0].replace(/\.\w+$/, ".json"));
       const manual = r.ok ? await r.json() : null;
       if (manual?.pose) {
         const pose = Array.from({ length: 33 }, () => ({ x: 0.5, y: 0.5, z: 0 }));

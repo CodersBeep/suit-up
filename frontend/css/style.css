@@ -48,11 +48,14 @@ input[readonly] { color:var(--mut); font-size:13px; }
 /* ---------- hero picker ---------- */
 .heroes { display:grid; gap:6px; }
 .heroes button { justify-content:flex-start; gap:12px; text-align:left; }
-.heroes i { width:24px; height:24px; border-radius:7px; flex:none; border:1px solid #fff3; }
+.heroes i, .heroes img { width:28px; height:28px; border-radius:8px; flex:none; border:1px solid #fff3; object-fit:cover; background:var(--line); }
+.heroes span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.heroes.many { max-height:min(46vh, 380px); overflow-y:auto; overscroll-behavior:contain; padding-right:2px; }
+#heroSearch { margin-bottom:8px; }
 .heroes small { font-size:10px; font-weight:600; color:var(--mut); border:1px solid var(--line); border-radius:99px; padding:1px 7px; }
 .heroes small:empty { display:none; }
 .heroes small.busy::after { content:""; display:inline-block; width:8px; height:8px; margin-left:5px; vertical-align:-1px; border:1.5px solid currentColor; border-right-color:transparent; border-radius:50%; animation:spin 1s linear infinite; }
-.heroes kbd { margin-left:auto; }
+.heroes kbd { margin-left:4px; }
 .heroes button[aria-pressed="true"] { border-color:var(--hero); box-shadow:0 0 0 1px var(--hero) inset; background:color-mix(in srgb, var(--hero) 10%, var(--raise)); }
 
 kbd { font:11px/1.6 ui-monospace,SFMono-Regular,monospace; color:var(--mut); border:1px solid var(--line); border-radius:5px; padding:0 5px; }

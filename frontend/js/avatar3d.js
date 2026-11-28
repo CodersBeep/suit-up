@@ -5,10 +5,10 @@
 //   each bone is rotated so it points the same way as your matching body part,
 //   then the whole model is scaled/positioned so its head sits on your head in the camera image.
 import * as THREE from "three";
-import { FBXLoader } from "three/addons/loaders/FBXLoader.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { clone as cloneSkinned } from "three/addons/utils/SkeletonUtils.js";
 
 const COVER = 1.12;     // hero head drawn this much bigger than yours, so it covers you
 const SMOOTH = 0.45;    // bone smoothing per frame (1 = no smoothing)
@@ -169,13 +169,25 @@ function shared() {
   return (_shared = { renderer, environment });
 }
 
+const gltf = url => new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(url);
+// the shared base body, parsed once; every suit hero is a cheap clone of it (geometry shared, own skeleton)
+const bases = {};
+
 export class Avatar3D {
-  // cfg: { model, texture?, autoRig?, style? }
+  // cfg (from heroes.js avatarConfig):
+  //   own model:  { model, texture?, autoRig?, rig?, style? }
+  //   suit hero:  { base, texture, attach: [{ model, bone }] }
   static async load(cfg, tracker) {
-    // .glb = compressed (meshopt) models, a fraction of the size of the original FBX; .fbx still supported
-    const obj = cfg.model.endsWith(".glb")
-      ? (await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(cfg.model)).scene
-      : await new FBXLoader().loadAsync(cfg.model);
+    let obj, shared = false;
+    if (cfg.base) {
+      obj = cloneSkinned((await (bases[cfg.base] ||= gltf(cfg.base))).scene);
+      shared = true;
+    } else if (cfg.model.endsWith(".fbx")) {
+      // legacy: the pipeline converts FBX to GLB, so this loader is only fetched for an unconverted file
+      const { FBXLoader } = await import("three/addons/loaders/FBXLoader.js");
+      obj = await new FBXLoader().loadAsync(cfg.model);
+    } else obj = (await gltf(cfg.model)).scene;
+
     let bones = null;
     if (cfg.autoRig) {
       const saved = cfg.rig ? await fetch(cfg.rig).then(r => r.ok ? r.json() : null).catch(() => null) : null;
@@ -194,8 +206,38 @@ export class Avatar3D {
         o.frustumCulled = false;
       });
     }
+    // attachments (helmet, cape, gauntlets…) are modelled around the base body in its rest pose,
+    // so attaching them to their bone at rest puts them exactly in place; then they follow that bone
+    if (cfg.attach?.length) {
+      obj.updateMatrixWorld(true);
+      const byName = {};
+      obj.traverse(o => { if (o.isBone) byName[BIPED[o.name] || name(o.name)] = o; });
+      const parts = await Promise.all(cfg.attach.map(a => gltf(a.model).then(g => [a, g.scene])));
+      for (const [a, part] of parts) {
+        const bone = byName[a.bone];
+        if (!bone) { console.warn(`attachment ${a.model}: no bone "${a.bone}"`); continue; }
+        part.traverse(o => { if (o.isMesh) { o.frustumCulled = false; o.userData.own = true; } });
+        bone.attach(part);
+      }
+    }
     if (cfg.style === "ironman") ironManMaterials(obj, bones);
-    return new Avatar3D(obj, bones);
+    const av = new Avatar3D(obj, bones);
+    av.shared = shared;
+    return av;
+  }
+
+  // free this hero's GPU memory (textures, materials, its own geometry). A suit hero's body geometry
+  // belongs to the shared base and stays loaded for the other suit heroes.
+  dispose() {
+    this.scene.traverse(o => {
+      if (!o.isMesh) return;
+      if (!this.shared || o.userData.own) o.geometry.dispose();
+      for (const m of [].concat(o.material)) {
+        for (const v of Object.values(m)) if (v?.isTexture) v.dispose();
+        m.dispose();
+      }
+    });
+    this.scene.remove(this.group);
   }
 
   constructor(obj, bones = null) {

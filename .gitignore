@@ -5,3 +5,5 @@ backend/.venv/
 backend/storage/
 frontend/_test/
 .vercel
+node_modules/
+tools/out/

@@ -1,0 +1,17 @@
+{
+  "name": "suitup-tools",
+  "private": true,
+  "type": "module",
+  "description": "Offline asset pipeline for Suit Up heroes (not deployed)",
+  "scripts": {
+    "hero": "node hero.mjs"
+  },
+  "dependencies": {
+    "@gltf-transform/core": "^4.1.0",
+    "@gltf-transform/extensions": "^4.1.0",
+    "@gltf-transform/functions": "^4.1.0",
+    "meshoptimizer": "^0.22.0",
+    "sharp": "^0.35.5",
+    "three": "0.160.0"
+  }
+}
