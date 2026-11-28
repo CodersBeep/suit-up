@@ -14,8 +14,9 @@ const MAX_REC_S = 30;      // clips auto-stop here (short-form length, keeps upl
 const COUNTDOWN_S = 3;
 
 const tracker = new Tracker();
+tracker.full = !MOBILE;   // phones run one tracking model per frame (see tracker.js)
 const comp = new Compositor($("out"));
-const opts = { character: HEROES.spiderman ? "spiderman" : Object.keys(HEROES)[0], mode: "window", world: "auto", format: "9:16" };
+const opts = { character: HEROES.spiderman ? "spiderman" : Object.keys(HEROES)[0], mode: "window", world: "auto" };
 let ready = false, running = false;
 window.suit = { tracker, comp, opts, HEROES };   // debug handle
 
@@ -39,7 +40,7 @@ function loadHero(id) {
     badge(id)?.classList.add("busy");
     const cfg = avatarConfig(ch);
     if (cfg) {
-      try { ch.avatar = await Avatar3D.load(cfg, tracker); }
+      try { ch.avatar = await Avatar3D.load(cfg); }
       catch (e) { console.warn("3D model", id, e); }
     }
     if (!ch.avatar && ch.photo) {
@@ -128,7 +129,6 @@ function setMode(m) {
 }
 document.querySelectorAll("[data-mode]").forEach(b => (b.onclick = () => setMode(b.dataset.mode)));
 $("world").onchange = e => (opts.world = e.target.value);
-$("format").onchange = e => { opts.format = e.target.value; if (running) comp.setFormat(opts.format); };
 
 // full screen (not on iPhone Safari, which only allows it for <video>)
 if (document.fullscreenEnabled) $("fs").onclick = () => document.fullscreenElement ? document.exitFullscreen() : $("stage").requestFullscreen();
@@ -182,7 +182,7 @@ $("start").onclick = async () => {
       // phones: 640×480 is plenty for tracking and much cheaper to process every frame
       video: { width: { ideal: MOBILE ? 640 : 1280 }, height: { ideal: MOBILE ? 480 : 720 }, facingMode: "user" }, audio: false });
     await cam.play();
-    comp.resize(cam.videoWidth, cam.videoHeight, opts.format);
+    comp.resize(cam.videoWidth, cam.videoHeight);
     running = true;
     $("intro").hidden = true; $("stageBar").hidden = false;
     $("cTrack").hidden = $("cFps").hidden = !DEBUG;

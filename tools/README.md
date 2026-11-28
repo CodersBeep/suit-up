@@ -1,8 +1,9 @@
 # Hero pipeline
 
-Every hero is a **suit** (a texture) worn by one of two base bodies: **male** or **female**. Both bodies
-share one full skeleton (65 bones, 3 joints in every finger), so every hero moves and fits the same.
-Adding a hero = painting one texture + one command. No per-hero 3D models.
+Every hero moves on one of two **standard skeletons**, male and female: 65 bones with 3
+joints in every finger. A hero is an **outfit**: the hero's own 3D model with its real textures, fitted
+onto that skeleton. Hands, fingers and head then behave the same for every hero, whatever rig the model
+came with (or none).
 
 The script turns source files into small web-ready files and registers them in
 `frontend/assets/heroes.json`. Nothing in `tools/` is deployed.
@@ -10,43 +11,51 @@ The script turns source files into small web-ready files and registers them in
 ```bash
 cd tools && npm install        # once
 node hero.mjs                  # list commands
-node hero.mjs list             # bodies + heroes registered now
+node hero.mjs list             # heroes registered now
 ```
 
 ## Add a hero
 
-1. **Get the layout to paint on** for the body the hero uses:
-   ```bash
-   node hero.mjs template male      # -> tools/out/uv-template-male.png
-   node hero.mjs template female    # -> tools/out/uv-template-female.png
-   ```
-   Islands on the sheet: face/head (top left, upright), hands (top), arms, torso, legs, feet. The
-   sheet uses the standard glTF orientation, the same as AI texturing tools export, so either route lines up.
+```bash
+# a rigged model (Mixamo, Unreal/Quaternius, 3ds Max Biped, …) + its texture
+node hero.mjs add spiderman --name "Spider-Man" --body male --outfit sources/spiderman/spiderman.glb \
+  --texture sources/spiderman/spiderman.jpg --colors "#c4142b,#1c3f9e" --power web
 
-2. **Make the suit texture** on that layout, any way you like:
-   - **AI texturing:** upload `frontend/assets/base/male.glb` (or `female.glb`) to an AI texturing tool
-     (e.g. Meshy "AI Texturing"), describe the suit, download the base-colour texture.
-   - **Paint it** in Photoshop / Krita / Procreate / Blender with the template as a guide layer. Paint
-     the mask and eye lenses on the face island.
+# rigid armour pieces with no skeleton: give the front-view joint file
+node hero.mjs add ironman --name "Iron Man" --body male --outfit sources/ironman/ironman.glb \
+  --rig sources/ironman/rig.json --style ironman --colors "#a10f1c,#d8a321" --power repulsor
+```
 
-3. **Register it:**
-   ```bash
-   node hero.mjs add flash --name "The Flash" --body male --suit flash.png \
-     --colors "#c8102e,#ffd100" --power none --thumb flash-picture.jpg
+What `--outfit` does:
+1. **Moves the standard skeleton's joints into the outfit** (shoulder to its shoulder, each finger joint to
+   its finger joint). The hero keeps its exact shape and proportions; nothing is deformed. (`--fit body`
+   does the reverse: it reshapes the outfit to the standard body's build, with `--head-scale` to tune the head.
+   It's rarely what you want.)
+2. **Copies the movement weights onto the standard skeleton.** Extra bones (twist, knee and hood helpers)
+   follow the body bone they lie along. Single-bone game-rig fingers are spread over 3 joints so they curl.
+3. **Keeps the outfit's own materials and textures,** compressed to WebP at up to 1024 px. The body itself
+   isn't included.
 
-   node hero.mjs add ironheart --name "Ironheart" --body female --suit ironheart.png --finish metal \
-     --colors "#a10f1c,#d8a321" --power repulsor
-   ```
+| Flag | Meaning |
+|---|---|
+| `--outfit file` | the hero model: `.glb`, `.gltf` or `.fbx` |
+| `--texture file` | its colour texture, if it isn't embedded (FBX-style orientation; add `--texture-gltf` for glTF-style) |
+| `--rig rig.json` | joint positions for a model with no skeleton (rigid armour) |
+| `--style ironman` | Iron Man paint job for the untextured armour model |
+
+**Where outfits come from:** AI image-to-3D (Meshy, Tripo: one picture of the hero, A- or T-pose, export
+GLB, auto-rig on if offered), bought or commissioned models, or existing hero models. Put the source in
+`tools/sources/<hero>/`.
+
+**What limits the result is the source model:** gloves need separate fingers to bend (Iron Man's armour
+gloves are solid). Fingers sculpted curled stay a little curled (Spider-Woman).
 
 ### Options for `add`
 
 | Flag | Meaning |
 |---|---|
-| `--name` | shown in the picker (required) |
-| `--body male\|female` | which base body wears the suit (required) |
-| `--suit file.png` | the suit texture, painted on that body's template (required) |
-| `--finish fabric\|metal` | `metal` for armour (shiny, reflective); fabric is the default |
-| `--attach file.glb:Bone` | optional extra piece (helmet, cape, shield), see below |
+| `--name` | shown in the picker (required for a new hero) |
+| `--body male\|female` | which standard skeleton the outfit is fitted onto (required) |
 | `--colors "#a,#b"` | picker swatch; also the default window-edge colours |
 | `--accent`, `--glow` | window-edge colours, if different |
 | `--power web\|repulsor\|none` | gesture power (`frontend/js/effects.js`) |
@@ -55,50 +64,35 @@ node hero.mjs list             # bodies + heroes registered now
 | `--thumb pic.jpg` | picker thumbnail (cropped to 160 px) |
 | `--photo pic.jpg` | fallback photo hero if 3D can't load (also used as thumbnail) |
 
-Re-running `add` with the same id updates that hero. `remove <id>` takes it out of the picker.
+Re-running `add` with the same id rebuilds that hero and keeps its name, colours, scene and power unless
+you pass new ones. `remove <id>` takes it out of the picker.
 
-**Attachments** (optional) are small models pinned to a bone, for things that stick out from the body.
-Model them around `male.glb` / `female.glb` in its rest pose and they snap into place:
-```bash
-node hero.mjs add knight --name "Knight" --body male --suit knight.png --attach helmet.glb:Head --attach shield.glb:LeftHand
-```
-Bone names: `Head`, `Neck`, `Spine`, `LeftArm`, `LeftForeArm`, `LeftHand` (and `Right…`).
+## The standard skeletons
 
-## The base bodies
+| Skeleton | Source | Licence |
+|---|---|---|
+| male | Quaternius *Universal Base Characters*, "Superhero Male" | CC0 |
+| female | Quaternius *Universal Base Characters*, "Superhero Female" | CC0 |
 
-| Body | Source | Licence | Size in the app |
-|---|---|---|---|
-| male | Quaternius *Universal Base Characters*, "Superhero Male" | CC0 | 149 KB + 82 KB normal map |
-| female | Quaternius *Universal Base Characters*, "Superhero Female" | CC0 | 151 KB + 65 KB normal map |
-
-Sources are in `tools/sources/bodies/`. They were registered with:
-```bash
-node hero.mjs base male   sources/bodies/Superhero_Male_FullBody.gltf --normal sources/bodies/T_Superhero_Male_Normal.png
-node hero.mjs base female sources/bodies/Superhero_Female_FullBody.gltf --normal sources/bodies/T_Superhero_Female_Normal.png
-```
-`base` refuses any body without a complete skeleton (arms, head, 3-joint fingers on both hands). It
-also:
-- keeps only the body mesh (eyes, eyebrows and hair are dropped; suits cover the face)
-- renames bones to the app's names (Mixamo and Unreal/Quaternius/MakeHuman rigs are understood)
-- adds a head-top marker so the hero sizes to your head correctly
-- writes the UV template
-
-The `--normal` map adds muscle and seam detail under every suit on that body.
-
-⚠ Suits are painted for one body's UV layout. Replacing a body with a different model means repainting
-its suits; the script warns and lists them. Re-running `base` on the same model is safe.
+Sources are in `tools/sources/bodies/`. Outfits are fitted against them at build time; the bodies
+themselves are never downloaded by the app.
 
 ## What the script does to files (quality)
 
 - **Geometry:** weld, reorder, quantize, meshopt compression. No visible change; polygon count is never
   reduced.
-- **Textures:** resized to at most 1024 px and saved as WebP (quality 85 for suits, 90 for normal maps).
+- **Textures:** resized to at most 1024 px and saved as WebP (quality 85).
   The camera canvas is at most 960 px wide, so more detail than that is never seen.
 - **Paths in `heroes.json`** get a content fingerprint (`?v=…`), so a rebuilt file is never served stale.
 
-## Legacy heroes
+## Current heroes
 
-Spider-Man, Spider-Woman and Iron Man still use their old individual models (`"model"` in
-`heroes.json`) until each gets a suit painted for the male/female template. Their original files are in
-`tools/sources/spiderman`, `tools/sources/spiderwoman` and `frontend/assets/models/ironman`. Once a new
-suit exists, `node hero.mjs add spiderman --body male --suit … ` replaces the legacy entry.
+All three are outfits on the standard skeletons, built from `tools/sources/<hero>/` with the commands in
+*Add a hero: outfit* above (Spider-Woman: `--body female --outfit sources/spiderwoman/spiderwoman.fbx
+--texture sources/spiderwoman/SpiderGwen_tex.png`).
+
+| Hero | Body | Download |
+|---|---|---|
+| Spider-Man | male | 463 KB |
+| Spider-Woman | female | 114 KB |
+| Iron Man | male | 1.5 MB (191k-triangle armour) |

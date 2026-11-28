@@ -1,16 +1,4 @@
 {
-  "bodies": {
-    "male": {
-      "model": "assets/base/male.glb?v=6d4de333",
-      "uv": "8eef96c4",
-      "normal": "assets/base/male-normal.webp?v=847c14a1"
-    },
-    "female": {
-      "model": "assets/base/female.glb?v=a0a2dcf7",
-      "uv": "33265cef",
-      "normal": "assets/base/female-normal.webp?v=ccd0fd6f"
-    }
-  },
   "heroes": {
     "spiderman": {
       "id": "spiderman",
@@ -27,8 +15,10 @@
       "photo": "assets/heroes/spiderman/photo.jpg?v=bb33d016",
       "thumb": "assets/heroes/spiderman/thumb.webp?v=a8cf0044",
       "model": {
-        "model": "assets/heroes/spiderman/legacy-body.glb?v=59c3c76a",
-        "texture": "assets/heroes/spiderman/suit.webp?v=e80d6ff2"
+        "model": "assets/heroes/spiderman/outfit.glb?v=8ce8ac9d"
+      },
+      "outfit": {
+        "body": "male"
       }
     },
     "spiderwoman": {
@@ -43,12 +33,14 @@
       "glow": "#9b5cff",
       "power": "web",
       "move": "Fold your middle and ring fingers, keep index and pinky up 🤘 to shoot webs",
-      "model": {
-        "model": "assets/heroes/spiderwoman/model.glb?v=8aa48d6d",
-        "texture": "assets/heroes/spiderwoman/texture.webp?v=96025e73"
-      },
       "photo": "assets/heroes/spiderwoman/photo.jpg?v=985fd045",
-      "thumb": "assets/heroes/spiderwoman/thumb.webp?v=a3899c55"
+      "thumb": "assets/heroes/spiderwoman/thumb.webp?v=a3899c55",
+      "model": {
+        "model": "assets/heroes/spiderwoman/outfit.glb?v=8b868564"
+      },
+      "outfit": {
+        "body": "female"
+      }
     },
     "ironman": {
       "id": "ironman",
@@ -62,14 +54,14 @@
       "glow": "#ff3b3b",
       "power": "repulsor",
       "move": "Hold up one open palm to charge a repulsor, keep it there to fire",
+      "photo": "assets/heroes/ironman/photo.jpg?v=5964ee22",
+      "thumb": "assets/heroes/ironman/thumb.webp?v=aba661d4",
       "model": {
-        "model": "assets/models/ironman/ironman.glb",
-        "autoRig": true,
-        "rig": "assets/models/ironman/rig.json",
-        "style": "ironman"
+        "model": "assets/heroes/ironman/outfit.glb?v=b8c2cc72"
       },
-      "photo": "assets/heroes/ironman.jpg",
-      "thumb": "assets/heroes/ironman-thumb.webp?v=aba661d4"
+      "outfit": {
+        "body": "male"
+      }
     }
   }
 }

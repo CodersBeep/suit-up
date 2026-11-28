@@ -63,19 +63,14 @@ export class Compositor {
     this.fx = new Effects();   // web-shooters / repulsors
   }
 
-  resize(vw, vh, format) {
+  resize(vw, vh) {
     const scale = Math.min(1, 960 / vw);
     this.W = Math.round(vw * scale); this.H = Math.round(vh * scale);
     this.raw = canvas(this.W, this.H); this.r = this.raw.getContext("2d");
     this.suit = canvas(this.W, this.H); this.s = this.suit.getContext("2d");
     this.scene = canvas(this.W, this.H); this.sc = this.scene.getContext("2d");
-    this.setFormat(format); this.worldKind = null; this.tiny = null;
-  }
-
-  setFormat(format) {
-    this.format = format;
-    this.out.width = format === "9:16" ? Math.round(this.H * 9 / 16) : this.W;
-    this.out.height = this.H;
+    this.out.width = this.W; this.out.height = this.H;     // full landscape frame
+    this.worldKind = null; this.tiny = null;
   }
 
   // hands -> target window quad (raw px), or null if both palms aren't up
@@ -193,10 +188,10 @@ export class Compositor {
     this.fx.update(tracker, opts, W, H, dt);
     this.fx.draw(r, W, H);
 
-    // --- final: mirror (selfie view) + crop to format
-    const o = this.octx, ow = this.out.width, sx = (W - ow) / 2;
-    o.save(); o.translate(ow, 0); o.scale(-1, 1);
-    o.drawImage(this.raw, sx, 0, ow, H, 0, 0, ow, H);
+    // --- final: mirror (selfie view)
+    const o = this.octx;
+    o.save(); o.translate(W, 0); o.scale(-1, 1);
+    o.drawImage(this.raw, 0, 0);
     o.restore();
   }
 

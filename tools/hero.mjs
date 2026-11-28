@@ -1,13 +1,11 @@
 #!/usr/bin/env node
-// Suit Up hero pipeline. Every hero is a suit (a texture) worn by one of two base bodies, male or female.
-// It turns source files into small web-ready assets and registers them in frontend/assets/heroes.json.
-// See tools/README.md.
+// Suit Up hero pipeline. Every hero is its own 3D outfit fitted onto the standard male or female skeleton
+// (65 bones, 3-joint fingers). It turns source files into small web-ready assets and registers them in
+// frontend/assets/heroes.json. See tools/README.md.
 //
-//   node hero.mjs base <male|female> <body.gltf|.glb|.fbx> [--normal normal.png]   register a base body
-//   node hero.mjs template [male|female]                    UV layout to paint suits on -> tools/out/
-//   node hero.mjs add <id> --name "Name" --body <male|female> --suit suit.png [--finish metal]
-//        [--attach helmet.glb:Head ...] --colors "#c4142b,#1c3f9e" --power web|repulsor|none
-//        --move "tip" --scene nyc|corridor|reactor|blur --thumb picture.jpg --photo reference.jpg
+//   node hero.mjs add <id> --name "Name" --body <male|female> --outfit model.glb|.gltf|.fbx
+//        [--texture tex.png] [--rig rig.json --style ironman] --colors "#c4142b,#1c3f9e"
+//        --power web|repulsor|none --move "tip" --scene nyc|corridor|reactor|blur --thumb pic.jpg --photo ref.jpg
 //   node hero.mjs check <file>                              size, triangles, skeleton report
 //   node hero.mjs list | remove <id>
 import fs from "node:fs";
@@ -15,15 +13,16 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { NodeIO, getBounds } from "@gltf-transform/core";
 import { ALL_EXTENSIONS, EXTMeshoptCompression } from "@gltf-transform/extensions";
-import { dedup, prune, weld, reorder, quantize } from "@gltf-transform/functions";
+import { dedup, prune, weld, reorder, quantize, textureCompress } from "@gltf-transform/functions";
 import { MeshoptDecoder, MeshoptEncoder } from "meshoptimizer";
 import sharp from "sharp";
 
 const FRONTEND = path.resolve(import.meta.dirname, "..", "frontend");
 const ASSETS = path.join(FRONTEND, "assets");
 const MANIFEST = path.join(ASSETS, "heroes.json");
-const OUT = path.join(import.meta.dirname, "out");          // local-only outputs (UV templates), not deployed
 const BODIES = ["male", "female"];
+// the standard skeletons every outfit is fitted onto
+const BODY_SOURCES = { male: "sources/bodies/Superhero_Male_FullBody.gltf", female: "sources/bodies/Superhero_Female_FullBody.gltf" };
 const TEX_SIZE = 1024;      // the canvas is ≤960px wide; bigger textures are never seen
 const WEBP_Q = 85;          // visually lossless at that size
 const THUMB = 160;
@@ -43,7 +42,7 @@ const kb = n => `${(n / 1024).toFixed(0)} KB`;
 const die = m => { console.error("✖ " + m); process.exit(1); };
 const ok = m => console.log("✔ " + m);
 const warn = m => console.log("⚠ " + m);
-const readManifest = () => { const m = JSON.parse(fs.readFileSync(MANIFEST, "utf8")); m.bodies ||= {}; return m; };
+const readManifest = () => JSON.parse(fs.readFileSync(MANIFEST, "utf8"));
 const writeManifest = m => fs.writeFileSync(MANIFEST, JSON.stringify(m, null, 2) + "\n");
 const bodyArg = b => { if (!BODIES.includes(b)) die(`body must be one of: ${BODIES.join(", ")} (got "${b}")`); return b; };
 
@@ -62,8 +61,16 @@ function args(argv) {
 // never needs per-rig tables. Known source rigs: Mixamo ("mixamorig:LeftArm") and Unreal / Quaternius /
 // MakeHuman "Game engine" ("upperarm_l").
 const SIDE = { l: "Left", r: "Right" };
+const BIPED = { Pelvis: "Hips", Spine: "Spine", Spine1: "Spine1", Spine2: "Spine2", Neck: "Neck", Head: "Head", Thigh: "UpLeg", Calf: "Leg", Foot: "Foot", Toe0: "ToeBase", Clavicle: "Shoulder", UpperArm: "Arm", Forearm: "ForeArm", Hand: "Hand" };
 function canonical(raw) {
   const n = raw.replace(/\s/g, "_").replace(/^mixamorig[:_]?/, "");
+  // 3ds Max Biped: Bip001_L_UpperArm, Bip001_L_Finger1 (one bone per finger; its _end marks the tip)
+  const bip = /^Bip\d+_(?:([LR])_)?(.+)$/.exec(n);
+  if (bip) {
+    const side = bip[1] ? SIDE[bip[1].toLowerCase()] : "", fm = /^Finger(\d)(_end)?$/.exec(bip[2]);
+    if (fm) return `${side}Hand${["Thumb", "Index", "Middle", "Ring", "Pinky"][+fm[1]]}${fm[2] ? 2 : 1}`;
+    if (BIPED[bip[2]]) return side + BIPED[bip[2]];
+  }
   const ue = /^([a-z]+)_(\d\d)(?:_leaf)?_([lr])$/i.exec(n);           // index_01_l, thumb_04_leaf_r
   if (ue) {
     const f = { thumb: "Thumb", index: "Index", middle: "Middle", ring: "Ring", pinky: "Pinky" }[ue[1].toLowerCase()];
@@ -129,8 +136,8 @@ async function fbxToGlb(file) {
   return new Uint8Array(await new GLTFExporter().parseAsync(obj, { binary: true }));
 }
 
-// .gltf exports reference texture files that often weren't copied along. The pipeline strips textures
-// anyway (suits are separate files), so texture references are dropped here instead of failing.
+// .gltf exports reference texture files that often weren't copied along, so texture references are
+// dropped here instead of failing (an outfit's texture is passed with --texture).
 // The .bin with the geometry must be next to the .gltf though.
 async function readGltf(file) {
   const json = JSON.parse(fs.readFileSync(file, "utf8")), dir = path.dirname(file), resources = {};
@@ -157,11 +164,11 @@ async function readModel(file) {
 
 // ---------- writing ----------
 // Geometry: weld + reorder + quantize + meshopt — no visible change, a fraction of the size.
-// Textures are stripped: the app loads them as separate files (shared body, swappable suits).
+// Textures become WebP, no bigger than the canvas ever shows them.
 async function writeModel(doc, out) {
-  for (const t of doc.getRoot().listTextures()) t.dispose();
   for (const a of doc.getRoot().listAnimations()) a.dispose();
-  await doc.transform(dedup(), weld(), prune({ keepLeaves: true, keepAttributes: true }), reorder({ encoder: MeshoptEncoder, target: "size" }), quantize());
+  const tex = textureCompress({ encoder: sharp, targetFormat: "webp", resize: [TEX_SIZE, TEX_SIZE], quality: WEBP_Q });
+  await doc.transform(dedup(), weld(), prune({ keepLeaves: true, keepAttributes: true }), tex, reorder({ encoder: MeshoptEncoder, target: "size" }), quantize());
   doc.createExtension(EXTMeshoptCompression).setRequired(true)
     .setEncoderOptions({ method: EXTMeshoptCompression.EncoderMethod.QUANTIZE });
   fs.mkdirSync(path.dirname(out), { recursive: true });
@@ -169,7 +176,7 @@ async function writeModel(doc, out) {
   return fs.statSync(out).size;
 }
 
-// a base body: just the skinned body mesh (eyes, eyebrows, hair dropped — suits cover the face),
+// the standard skeleton's body: just the skinned body mesh (eyes, eyebrows, hair dropped),
 // bones renamed to the app's names, unused vertex data removed
 function prepareBody(doc) {
   const root = doc.getRoot();
@@ -180,7 +187,6 @@ function prepareBody(doc) {
   for (const n of root.listNodes()) if (n.getMesh() && n !== body) { console.log(`  dropping mesh "${n.getMesh().getName()}"`); n.getMesh().dispose(); n.dispose(); }
   for (const p of body.getMesh().listPrimitives()) {
     for (const s of p.listSemantics()) if (!KEEP_ATTRS.has(s)) p.setAttribute(s, null);
-    if (!p.getAttribute("TEXCOORD_0")) die("the body has no UVs (TEXCOORD_0) — it can't take suit textures");
   }
   for (const s of root.listSkins()) for (const j of s.listJoints()) j.setName(canonical(j.getName()));
   for (const m of root.listMaterials()) m.setBaseColorFactor([1, 1, 1, 1]);
@@ -215,124 +221,385 @@ function invert4(a) {   // column-major 4x4 inverse
   ];
 }
 
-async function writeTexture(src, out, { size = TEX_SIZE, lossless = false } = {}) {
-  if (!fs.existsSync(src)) die(`not found: ${src}`);
-  await sharp(src).resize(size, size, { fit: "inside", withoutEnlargement: true })
-    .webp({ quality: lossless ? 90 : WEBP_Q }).toFile(out);
-  return fs.statSync(out).size;
+// ---------- outfits: a hero's own 3D model fitted onto a base body's skeleton ----------
+// Every part of the outfit is moved onto the matching bone of the body (shoulder onto shoulder, each finger
+// joint onto its finger joint), scaled to the body, and re-weighted to the body's skeleton. The result is
+// the outfit alone (the body isn't included), skinned to the standard 65-bone skeleton with full fingers,
+// keeping the outfit's own textures and materials.
+const v3 = {
+  sub: (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], add: (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]],
+  scl: (a, k) => [a[0] * k, a[1] * k, a[2] * k], dot: (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2],
+  cross: (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]],
+  len: a => Math.hypot(a[0], a[1], a[2]),
+};
+v3.norm = a => v3.scl(a, 1 / (v3.len(a) || 1));
+function mul4(a, b) {   // column-major
+  const o = new Array(16);
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
+  return o;
+}
+const xfDir = (m, v) => [m[0] * v[0] + m[4] * v[1] + m[8] * v[2], m[1] * v[0] + m[5] * v[1] + m[9] * v[2], m[2] * v[0] + m[6] * v[1] + m[10] * v[2]];
+// rotation (3x3, row-major) turning unit vector a onto unit vector b
+function rotBetween(a, b) {
+  const c = v3.dot(a, b);
+  if (c > 0.99999) return [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  let ax = v3.cross(a, b);
+  if (v3.len(ax) < 1e-6) ax = Math.abs(a[0]) < 0.9 ? v3.cross(a, [1, 0, 0]) : v3.cross(a, [0, 1, 0]);
+  const [x, y, z] = v3.norm(ax), s = Math.sqrt(Math.max(0, 1 - c * c)), t = 1 - c;
+  return [t * x * x + c, t * x * y - s * z, t * x * z + s * y, t * x * y + s * z, t * y * y + c, t * y * z - s * x, t * x * z - s * y, t * y * z + s * x, t * z * z + c];
+}
+const rot = (m, v) => [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2]];
+
+// the next joint a bone points at (its direction is matched between outfit and body)
+function childJoint(n) {
+  let m;
+  if ((m = /^(Left|Right)Hand(Thumb|Index|Middle|Ring|Pinky)(\d)$/.exec(n))) return `${m[1]}Hand${m[2]}${+m[3] + 1}`;
+  if ((m = /^(Left|Right)(Shoulder|Arm|ForeArm|Hand|UpLeg|Leg|Foot)$/.exec(n))) return m[1] + { Shoulder: "Arm", Arm: "ForeArm", ForeArm: "Hand", Hand: "HandMiddle1", UpLeg: "Leg", Leg: "Foot", Foot: "ToeBase" }[m[2]];
+  return { Hips: "Spine", Spine: "Spine1", Spine1: "Spine2", Spine2: "Neck", Neck: "Head", Head: "HeadTop_End" }[n] || null;
+}
+
+// rest-pose (skinned) geometry of every skinned mesh in a document, in world space
+function skinnedGeometry(doc) {
+  const out = [];
+  for (const node of doc.getRoot().listNodes()) {
+    const skin = node.getSkin(), mesh = node.getMesh();
+    if (!skin || !mesh) continue;
+    const joints = skin.listJoints(), ibm = skin.getInverseBindMatrices().getArray();
+    const skinM = joints.map((j, i) => mul4(j.getWorldMatrix(), Array.from(ibm.subarray(i * 16, i * 16 + 16))));
+    for (const prim of mesh.listPrimitives()) {
+      const P = prim.getAttribute("POSITION"), N = prim.getAttribute("NORMAL"), UV = prim.getAttribute("TEXCOORD_0");
+      const JI = prim.getAttribute("JOINTS_0"), W = prim.getAttribute("WEIGHTS_0"), I = prim.getIndices();
+      if (!P || !JI || !W) continue;
+      const g = { material: prim.getMaterial(), pos: [], nrm: [], uv: [], infl: [], idx: [] };
+      const v = [], n = [0, 1, 0], t = [0, 0], j4 = [], w4 = [];
+      for (let i = 0; i < P.getCount(); i++) {
+        P.getElement(i, v); if (N) N.getElement(i, n); if (UV) UV.getElement(i, t); JI.getElement(i, j4); W.getElement(i, w4);
+        let p = [0, 0, 0], q = [0, 0, 0];
+        const infl = [];
+        for (let k = 0; k < 4; k++) {
+          if (!w4[k]) continue;
+          p = v3.add(p, v3.scl(transformPoint(skinM[j4[k]], v), w4[k]));
+          q = v3.add(q, v3.scl(xfDir(skinM[j4[k]], n), w4[k]));
+          infl.push([canonical(joints[j4[k]].getName()), w4[k], joints[j4[k]]]);
+        }
+        g.pos.push(p); g.nrm.push(v3.norm(q)); g.uv.push([t[0], t[1]]); g.infl.push(infl);
+      }
+      if (I) for (let i = 0; i < I.getCount(); i++) g.idx.push(I.getScalar(i)); else for (let i = 0; i < P.getCount(); i++) g.idx.push(i);
+      out.push(g);
+    }
+  }
+  return out;
+}
+
+// Models made of rigid pieces with no skeleton (armour): joints come from a front-view pose file
+// (rig.json: 33 MediaPipe pose points measured on a front render, x/y in 0..1 of the model's frame) and
+// every piece is pinned whole to the bone of the body segment it's nearest to — plates never stretch.
+function rigidGeometry(doc, rigPoints, style) {
+  const root = doc.getRoot();
+  const bounds = getBounds(root.listScenes()[0]);
+  const c = bounds.min.map((v, i) => (v + bounds.max[i]) / 2), size = bounds.max.map((v, i) => v - bounds.min[i]);
+  const viewH = size[1] * 1.05, viewW = viewH * 500 / 800;                     // same frame as js/avatar3d.js rigFrame
+  const J = i => [c[0] + (rigPoints[i].x - 0.5) * viewW, c[1] + (0.5 - rigPoints[i].y) * viewH, c[2]];
+  const lerp = (a, b, t) => v3.add(a, v3.scl(v3.sub(b, a), t));
+  const shL = J(11), shR = J(12), hipL = J(23), hipR = J(24), nose = J(0);
+  const shMid = lerp(shL, shR, 0.5), hipMid = lerp(hipL, hipR, 0.5);
+  const JO = {
+    Hips: hipMid, Spine: lerp(hipMid, shMid, 0.15), Spine1: lerp(hipMid, shMid, 0.45), Spine2: lerp(hipMid, shMid, 0.75),
+    Neck: lerp(shMid, nose, 0.2), Head: lerp(shMid, nose, 0.55),
+  };
+  JO.HeadTop_End = v3.add(nose, v3.scl(v3.sub(nose, JO.Head), 1.1));
+  for (const [S, sh, el, wr, hp, kn, an] of [["Left", 11, 13, 15, 23, 25, 27], ["Right", 12, 14, 16, 24, 26, 28]]) {
+    JO[S + "Arm"] = J(sh); JO[S + "ForeArm"] = J(el); JO[S + "Hand"] = J(wr);
+    JO[S + "HandMiddle1"] = v3.add(J(wr), v3.scl(v3.sub(J(wr), J(el)), 0.45));
+    JO[S + "UpLeg"] = J(hp); JO[S + "Leg"] = J(kn); JO[S + "Foot"] = J(an);
+  }
+  // segments a piece can belong to (front-plane distance), and the bone it's pinned to
+  const segs = [
+    ["Spine1", JO.Hips, JO.Spine2], ["Spine2", JO.Spine2, JO.Neck], ["Head", JO.Neck, JO.HeadTop_End],
+    ...["Left", "Right"].flatMap(S => [
+      [S + "Arm", JO[S + "Arm"], JO[S + "ForeArm"]], [S + "ForeArm", JO[S + "ForeArm"], JO[S + "Hand"]], [S + "Hand", JO[S + "Hand"], JO[S + "HandMiddle1"]],
+      [S + "UpLeg", JO[S + "UpLeg"], JO[S + "Leg"]], [S + "Leg", JO[S + "Leg"], JO[S + "Foot"]],
+      [S + "Foot", JO[S + "Foot"], v3.add(JO[S + "Foot"], [0, -0.05 * size[1], 0])],
+    ]),
+  ];
+  const segDist = (p, a, b) => {
+    const ax = b[0] - a[0], ay = b[1] - a[1], t = Math.max(0, Math.min(1, ((p[0] - a[0]) * ax + (p[1] - a[1]) * ay) / (ax * ax + ay * ay || 1)));
+    return Math.hypot(p[0] - (a[0] + ax * t), p[1] - (a[1] + ay * t));
+  };
+  // Iron Man paint job, keyed by the model's original colours (it ships untextured)
+  const paint = style === "ironman" ? {
+    red: doc.createMaterial("red").setBaseColorFactor([0.5, 0.02, 0.04, 1]).setMetallicFactor(0.8).setRoughnessFactor(0.28),
+    gold: doc.createMaterial("gold").setBaseColorFactor([0.75, 0.42, 0.06, 1]).setMetallicFactor(0.85).setRoughnessFactor(0.25),
+    dark: doc.createMaterial("dark").setBaseColorFactor([0.03, 0.03, 0.035, 1]).setMetallicFactor(0.8).setRoughnessFactor(0.35),
+    glow: doc.createMaterial("glow").setBaseColorFactor([0.8, 0.98, 1, 1]).setEmissiveFactor([0.62, 0.96, 1]).setMetallicFactor(0).setRoughnessFactor(0.5),
+  } : null;
+  // colour as three.js reports it (linear factor -> exact sRGB hex), the key the old in-app paint job used
+  const srgb = x => (x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055);
+  const hex = m => { const f = m?.getBaseColorFactor() || [1, 1, 1]; return f.slice(0, 3).map(x => Math.round(srgb(x) * 255).toString(16).padStart(2, "0")).join(""); };
+
+  const geo = [];
+  for (const node of root.listNodes()) {
+    const mesh = node.getMesh(); if (!mesh) continue;
+    const M = node.getWorldMatrix();
+    for (const prim of mesh.listPrimitives()) {
+      const P = prim.getAttribute("POSITION"), N = prim.getAttribute("NORMAL"), UV = prim.getAttribute("TEXCOORD_0"), I = prim.getIndices();
+      const g = { material: prim.getMaterial(), pos: [], nrm: [], uv: [], infl: [], idx: [] };
+      const v = [], n = [0, 1, 0], t = [0, 0];
+      let ctr = [0, 0, 0];
+      for (let i = 0; i < P.getCount(); i++) {
+        P.getElement(i, v); if (N) N.getElement(i, n); if (UV) UV.getElement(i, t);
+        const wp = transformPoint(M, v); g.pos.push(wp); g.nrm.push(v3.norm(xfDir(M, n))); g.uv.push([t[0], t[1]]);
+        ctr = v3.add(ctr, wp);
+      }
+      ctr = v3.scl(ctr, 1 / P.getCount());
+      let best = segs[0][0], bd = Infinity;
+      for (const [name, a, b] of segs) { const d = segDist(ctr, a, b); if (d < bd) { bd = d; best = name; } }
+      g.infl = g.pos.map(() => [[best, 1, null]]);
+      if (I) for (let i = 0; i < I.getCount(); i++) g.idx.push(I.getScalar(i)); else for (let i = 0; i < P.getCount(); i++) g.idx.push(i);
+      if (paint) {
+        const h = hex(g.material);
+        g.material = h === "5accbb" ? paint.glow : h === "380000" ? paint.red : best === "Head" && ctr[2] > c[2] ? paint.gold : paint.dark;
+      }
+      geo.push(g);
+    }
+  }
+  return { geo, JO };
+}
+
+function fitOutfit(bodyDoc, outfitDoc, { texture, textureFlip = true, rig, style, headScale = 1, fit = "outfit" } = {}) {
+  const broot = bodyDoc.getRoot(), oroot = outfitDoc.getRoot();
+  const rigid = !oroot.listSkins().length;
+  if (rigid && !rig) die("this outfit has no skeleton: rig it at mixamo.com, or pass --rig rig.json for rigid armour pieces");
+  const bodyNode = broot.listNodes().find(n => n.getSkin() && n.getMesh());
+  const bskin = bodyNode.getSkin(), bjoints = bskin.listJoints(), bibm = bskin.getInverseBindMatrices().getArray();
+  const JB = {}; for (const n of broot.listNodes()) JB[n.getName()] = n.getWorldTranslation();
+  let JO = {}, geo;
+  if (rigid) ({ geo, JO } = rigidGeometry(outfitDoc, rig, style));
+  else for (const n of oroot.listNodes()) JO[canonical(n.getName())] = n.getWorldTranslation();
+  const bIndex = new Map(bjoints.map((j, i) => [j.getName(), i]));
+  for (const need of ["Hips", "Head", "LeftArm", "RightArm"]) if (!JO[need]) die(`the outfit's skeleton has no ${need} bone (rig it at mixamo.com first)`);
+
+  // body-space transform of each outfit joint: scale to the body, then rotate the bone onto the body's bone
+  const s = (JB.Head[1] - JB.Hips[1]) / (JO.Head[1] - JO.Hips[1]);
+  // per bone: rotation onto the body's bone, plus a stretch along the bone so its length matches the body's
+  // (bodies have different proportions — without this, thighs and shins don't meet at the knee)
+  const R = {}, STRETCH = {};
+  const rotOf = n => {
+    if (R[n]) return R[n];
+    const c = childJoint(n);
+    if (c && JO[c] && JB[c] && JO[n] && JB[n]) {
+      let o = v3.sub(JO[c], JO[n]), b = v3.sub(JB[c], JB[n]);
+      // feet: match only where the foot points, not its tilt (toe joints sit at different heights per rig,
+      // and tilting the shoe shows its sole)
+      if (/Foot$/.test(n)) { o = [o[0], 0, o[2]]; b = [b[0], 0, b[2]]; }
+      if (!/Hand(Thumb|Index|Middle|Ring|Pinky)/.test(n)) STRETCH[n] = { axis: v3.norm(o), k: Math.min(1.6, Math.max(0.6, v3.len(b) / (s * v3.len(o) || 1))) };
+      return (R[n] = rotBetween(v3.norm(o), v3.norm(b)));
+    }
+    return (R[n] = [1, 0, 0, 0, 1, 0, 0, 0, 1]);
+  };
+  const place = (n, p, o) => {   // outfit point p, attached to joint n (outfit position o) -> body space
+    let d = v3.scl(v3.sub(p, o), s);
+    const st = STRETCH[n];
+    // the head keeps its shape: scaled evenly (stretching it along the bone made it tall and narrow)
+    if (n === "Head") d = v3.scl(d, (st ? st.k : 1) * headScale);
+    else if (n === "Neck") d = v3.scl(d, st ? st.k : 1);    // same for the neck: a lengthened neck went thin
+    else if (st) { const along = v3.dot(d, st.axis); if (along > 0) d = v3.add(d, v3.scl(st.axis, along * (st.k - 1))); }
+    return v3.add(JB[n], rot(R[n], d));
+  };
+  // outfit joints the body doesn't have (twist bones, knee/hood helpers…) follow the body bone they physically
+  // lie along. (Not the hierarchy: some rigs hang forearm twist bones off the upper arm.)
+  const bones = [...bIndex.keys()].filter(n => JO[n] && childJoint(n) && JO[childJoint(n)]).map(n => [n, JO[n], JO[childJoint(n)]]);
+  const nearestBone = p => {
+    let best = "Hips", bd = Infinity;
+    for (const [n, a, b] of bones) {
+      const ab = v3.sub(b, a), t = Math.max(0, Math.min(1, v3.dot(v3.sub(p, a), ab) / (v3.dot(ab, ab) || 1)));
+      const d = v3.len(v3.sub(p, v3.add(a, v3.scl(ab, t))));
+      if (d < bd) { bd = d; best = n; }
+    }
+    return best;
+  };
+  const extra = new Map();
+  const target = (name, node) => {
+    if (bIndex.has(name)) return name;
+    if (!extra.has(node)) extra.set(node, nearestBone(node ? node.getWorldTranslation() : JO.Hips));
+    return extra.get(node);
+  };
+
+  if (!rigid) geo = skinnedGeometry(outfitDoc);
+  if (!geo.length) die("no mesh found in the outfit");
+  // fingers the outfit rigs with a single bone (game rigs): spread them over the body's 3 joints by where
+  // each point sits along the body's finger, so they can curl
+  const weighted = new Set(); for (const g of geo) for (const infl of g.infl) for (const [nm] of infl) weighted.add(nm);
+  const singleFinger = nm => /Hand(Thumb|Index|Middle|Ring|Pinky)1$/.test(nm) && !weighted.has(nm.replace(/1$/, "2"));
+  let split = 0;
+  const splitFinger = (nm, p, weight, w, J = JB) => {
+    const chain = [1, 2, 3, 4].map(k => nm.replace(/1$/, String(k))).filter(x => J[x]);
+    let best = 0, bd = Infinity, bt = 0;
+    for (let k = 0; k + 1 < chain.length; k++) {
+      const a = J[chain[k]], b = J[chain[k + 1]], ab = v3.sub(b, a);
+      const t = Math.max(0, Math.min(1, v3.dot(v3.sub(p, a), ab) / (v3.dot(ab, ab) || 1)));
+      const d = v3.len(v3.sub(p, v3.add(a, v3.scl(ab, t))));
+      if (d < bd) { bd = d; best = k; bt = t; }
+    }
+    const j0 = chain[Math.min(best, 2)], j1 = chain[Math.min(best + 1, 2)];
+    const blend = best < 2 ? Math.max(0, (bt - 0.75) / 0.5) : 0;            // soften the crease at each knuckle
+    for (const [j, f] of [[j0, 1 - blend], [j1, blend]]) if (f > 0 && bIndex.has(j)) w.set(j, (w.get(j) || 0) + weight * f);
+  };
+  const B = mul4(bjoints[0].getWorldMatrix(), Array.from(bibm.subarray(0, 16))), Binv = invert4(B);
+
+  // fit "outfit" (default): keep the hero's own shape and move the standard skeleton's joints into it —
+  // the outfit isn't deformed at all; only the bone names, hierarchy and 3-joint fingers come from the body.
+  // fit "body": reshape the outfit to the body's proportions instead (every hero the same build).
+  const toBody = p => v3.add(JB.Hips, v3.scl(v3.sub(p, JO.Hips), s));
+  const JN = {};
+  if (fit === "outfit") {
+    for (const j of bjoints) if (JO[j.getName()]) JN[j.getName()] = toBody(JO[j.getName()]);
+    // single-bone fingers: put the knuckles along the outfit's own finger. The tip is the farthest point of
+    // the mesh that finger owns: game rigs' "_end" nodes often point sideways rather than down the finger,
+    // which made fingers bend backwards. The end node is used only when the finger owns no mesh.
+    const tipOf = {};
+    for (const g of geo) g.infl.forEach((infl, i) => {
+      const d = infl.reduce((a, x) => (x[1] > a[1] ? x : a), ["", 0]);
+      if (d[1] < 0.5 || !singleFinger(d[0]) || !JO[d[0]]) return;
+      const dist = v3.len(v3.sub(g.pos[i], JO[d[0]]));
+      if (!tipOf[d[0]] || dist > tipOf[d[0]].dist) tipOf[d[0]] = { dist, p: g.pos[i] };
+    });
+    for (const S of ["Left", "Right"]) for (const F of ["Thumb", "Index", "Middle", "Ring", "Pinky"]) {
+      const x = k => `${S}Hand${F}${k}`;
+      const tipO = tipOf[x(1)]?.p || JO[x(2)];
+      if (JN[x(1)] && singleFinger(x(1)) && tipO) {
+        const a = JN[x(1)], tip = toBody(tipO), lerp = t => v3.add(a, v3.scl(v3.sub(tip, a), t));
+        JN[x(2)] = lerp(0.42); JN[x(3)] = lerp(0.72); JN[x(4)] = tip;
+      }
+    }
+    // top of the head = highest point of the outfit's head (the app sizes the hero to your head with it)
+    let top = -Infinity;
+    for (const g of geo) g.infl.forEach((infl, i) => { const d = infl.reduce((a, x) => (x[1] > a[1] ? x : a), ["", 0]); if (target(d[0], d[2]) === "Head") top = Math.max(top, toBody(g.pos[i])[1]); });
+    if (JN.Head && top > JN.Head[1]) JN.HeadTop_End = [JN.Head[0], top, JN.Head[2]];
+    // move the nodes, parents first; joints the outfit doesn't define keep their offset from their parent
+    const parent = new Map(); for (const n of broot.listNodes()) for (const c of n.listChildren()) parent.set(c, n);
+    broot.listScenes()[0].traverse(node => {
+      const want = JN[node.getName()];
+      if (!want) return;
+      const par = parent.get(node);
+      node.setTranslation(par ? transformPoint(invert4(par.getWorldMatrix()), want) : want);
+    });
+    // bind data for the moved skeleton (every joint * its inverse-bind = the same bind-shape matrix B)
+    const ibm = new Float32Array(bjoints.length * 16);
+    bjoints.forEach((j, i) => ibm.set(mul4(invert4(j.getWorldMatrix()), B), i * 16));
+    bskin.getInverseBindMatrices().setArray(ibm);
+  }
+
+  // replace the body's mesh with the fitted outfit
+  const bmesh = bodyNode.getMesh();
+  for (const prim of bmesh.listPrimitives()) { prim.getMaterial()?.dispose(); prim.dispose(); }
+  const buffer = broot.listBuffers()[0] || bodyDoc.createBuffer();
+  const texCache = new Map();
+  const copyTex = t => {
+    if (!t) return null;
+    if (!texCache.has(t)) texCache.set(t, bodyDoc.createTexture(t.getName()).setImage(t.getImage()).setMimeType(t.getMimeType()));
+    return texCache.get(t);
+  };
+  let override = null;
+  if (texture) override = bodyDoc.createTexture("outfit").setImage(new Uint8Array(fs.readFileSync(texture))).setMimeType(/\.png$/i.test(texture) ? "image/png" : "image/jpeg");
+  const matCache = new Map();
+  const material = m => {
+    if (matCache.has(m)) return matCache.get(m);
+    const nm = bodyDoc.createMaterial(m?.getName() || "outfit");
+    if (m) {
+      nm.setBaseColorFactor(m.getBaseColorFactor()).setMetallicFactor(m.getMetallicFactor()).setRoughnessFactor(m.getRoughnessFactor())
+        .setEmissiveFactor(m.getEmissiveFactor()).setDoubleSided(m.getDoubleSided()).setAlphaMode(m.getAlphaMode());
+      nm.setBaseColorTexture(copyTex(m.getBaseColorTexture())).setNormalTexture(copyTex(m.getNormalTexture()))
+        .setMetallicRoughnessTexture(copyTex(m.getMetallicRoughnessTexture())).setEmissiveTexture(copyTex(m.getEmissiveTexture()));
+    }
+    if (override) nm.setBaseColorTexture(override).setBaseColorFactor([1, 1, 1, 1]);
+    matCache.set(m, nm);
+    return nm;
+  };
+
+  let verts = 0;
+  for (const g of geo) {
+    const n = g.pos.length, P = new Float32Array(n * 3), N = new Float32Array(n * 3), T = new Float32Array(n * 2);
+    const Jx = new Uint16Array(n * 4), Wx = new Float32Array(n * 4);
+    for (let i = 0; i < n; i++) {
+      let p = [0, 0, 0], q = [0, 0, 0];
+      const w = new Map();
+      if (fit === "outfit") {
+        p = toBody(g.pos[i]); q = g.nrm[i];
+        for (const [name, weight, node] of g.infl[i]) { const t = target(name, node); w.set(t, (w.get(t) || 0) + weight); }
+      } else for (const [name, weight, node] of g.infl[i]) {
+        const t = target(name, node), r = rotOf(t), o = JO[t] || JO[name];
+        p = v3.add(p, v3.scl(place(t, g.pos[i], o), weight));
+        q = v3.add(q, v3.scl(rot(r, g.nrm[i]), weight));
+        w.set(t, (w.get(t) || 0) + weight);
+      }
+      for (const [t, weight] of [...w]) if (singleFinger(t)) { w.delete(t); splitFinger(t, p, weight, w, fit === "outfit" ? JN : JB); split++; }
+      const lp = transformPoint(Binv, p), ln = v3.norm(xfDir(Binv, q));
+      P.set(lp, i * 3); N.set(ln, i * 3);
+      T.set([g.uv[i][0], textureFlip && texture ? 1 - g.uv[i][1] : g.uv[i][1]], i * 2);
+      const top = [...w].sort((a, b) => b[1] - a[1]).slice(0, 4), sum = top.reduce((a, x) => a + x[1], 0) || 1;
+      top.forEach(([name, weight], k) => { Jx[i * 4 + k] = bIndex.get(name); Wx[i * 4 + k] = weight / sum; });
+    }
+    const acc = (type, arr) => bodyDoc.createAccessor().setType(type).setArray(arr).setBuffer(buffer);
+    const prim = bodyDoc.createPrimitive()
+      .setAttribute("POSITION", acc("VEC3", P)).setAttribute("NORMAL", acc("VEC3", N)).setAttribute("TEXCOORD_0", acc("VEC2", T))
+      .setAttribute("JOINTS_0", acc("VEC4", Jx)).setAttribute("WEIGHTS_0", acc("VEC4", Wx))
+      .setIndices(acc("SCALAR", new Uint32Array(g.idx))).setMaterial(material(g.material));
+    bmesh.addPrimitive(prim);
+    verts += n;
+  }
+  if (split) console.log(`  single-bone fingers spread over 3 joints (${split.toLocaleString()} weights) so they can curl`);
+  return { verts, scale: s };
 }
 
 async function writeThumb(src, out) {
   await sharp(src).resize(THUMB, THUMB, { fit: "cover", position: "attention" }).webp({ quality: 80 }).toFile(out);
 }
 
-// UV layout of a body as a PNG: paint or AI-texture a suit on top of this so it lines up.
-// glTF convention (what AI texturing tools export, and how the app loads suits): v maps to image row v.
-async function uvTemplate(doc, out, size = 2048) {
-  const lines = [];
-  const frac = x => x - Math.floor(x);
-  for (const m of doc.getRoot().listMeshes()) for (const p of m.listPrimitives()) {
-    const uv = p.getAttribute("TEXCOORD_0"); if (!uv) continue;
-    const idx = p.getIndices(), n = idx ? idx.getCount() : uv.getCount(), t = [0, 0];
-    const at = i => { uv.getElement(idx ? idx.getScalar(i) : i, t); return [frac(t[0]) * size, frac(t[1]) * size]; };
-    for (let i = 0; i + 2 < n; i += 3) {
-      const [a, b, c] = [at(i), at(i + 1), at(i + 2)];
-      if (Math.max(a[0], b[0], c[0]) - Math.min(a[0], b[0], c[0]) > size / 2 || Math.max(a[1], b[1], c[1]) - Math.min(a[1], b[1], c[1]) > size / 2) continue;
-      lines.push(`M${a[0].toFixed(1)} ${a[1].toFixed(1)}L${b[0].toFixed(1)} ${b[1].toFixed(1)}L${c[0].toFixed(1)} ${c[1].toFixed(1)}Z`);
-    }
-  }
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}"><rect width="100%" height="100%" fill="#fff"/>` +
-    `<path d="${lines.join("")}" fill="#e8e8ef" stroke="#30304a" stroke-width="1"/></svg>`;
-  fs.mkdirSync(path.dirname(out), { recursive: true });
-  await sharp(Buffer.from(svg)).png().toFile(out);
-}
-const templatePath = body => path.join(OUT, `uv-template-${body}.png`);
-const show = p => path.relative(process.cwd(), p);
-
 // ---------- commands ----------
 const COMMANDS = {
-  async base([body, file], f) {
-    bodyArg(body);
-    if (!file) die("usage: base <male|female> <body.gltf|.glb|.fbx> [--normal normal.png]");
-    const doc = await readModel(file);
-    const r = printReport("source", doc);
-    if (!r.skinned || r.missingArms.length || r.missingFingers.length) die("a base body needs a complete skeleton including 3-joint fingers (see above)");
-    prepareBody(doc);
-    // fingerprint of the UV layout: suits only need repainting when this changes
-    const uvHash = crypto.createHash("sha1");
-    for (const mesh of doc.getRoot().listMeshes()) for (const prim of mesh.listPrimitives()) uvHash.update(Buffer.from(prim.getAttribute("TEXCOORD_0").getArray().buffer));
-    const uv = uvHash.digest("hex").slice(0, 8);
-    await uvTemplate(doc, templatePath(body));
-    const out = path.join(ASSETS, "base", `${body}.glb`);
-    const size = await writeModel(doc, out);
-    const m = readManifest(), before = m.bodies[body]?.uv;
-    m.bodies[body] = { model: url(out), uv };
-    let total = size;
-    if (f.normal) {
-      // muscle / seam detail under every suit on this body
-      const n = path.join(ASSETS, "base", `${body}-normal.webp`);
-      total += await writeTexture(f.normal, n, { lossless: true });
-      m.bodies[body].normal = url(n);
-    }
-    writeManifest(m);
-    printReport("optimised", await io.read(out), size);
-    ok(`${body} body -> ${rel(out)}${f.normal ? " + normal map" : ""} (${kb(total)}, downloaded once for all ${body} heroes)`);
-    ok(`UV template -> ${show(templatePath(body))} (paint ${body} suits on this layout)`);
-    const suits = Object.values(m.heroes).filter(h => h.suit?.body === body).map(h => h.id);
-    if (suits.length && before && before !== uv) warn(`the ${body} body's UV layout changed: these suits were painted for the old one and need repainting: ${suits.join(", ")}`);
-  },
-
-  async template([body]) {
-    const m = readManifest();
-    for (const b of body ? [bodyArg(body)] : BODIES) {
-      if (!m.bodies[b]) { warn(`no ${b} body yet — run: base ${b} <file>`); continue; }
-      await uvTemplate(await io.read(path.join(FRONTEND, m.bodies[b].model.split("?")[0])), templatePath(b));
-      ok(`UV template -> ${show(templatePath(b))}`);
-    }
-  },
-
   async add([id], f) {
-    if (!id || !/^[a-z0-9-]+$/.test(id)) die("usage: add <id> (lowercase letters, digits, dashes) --name \"Name\" --body male|female --suit suit.png");
-    if (!f.name) die("--name is required");
+    if (!id || !/^[a-z0-9-]+$/.test(id)) die("usage: add <id> (lowercase letters, digits, dashes) --name \"Name\" --body male|female --outfit model.glb");
     if (!f.body) die("--body male|female is required");
-    if (!f.suit) die("--suit is required (a texture painted on that body's UV template — see: template)");
+    if (!f.outfit) die("--outfit model is required (the hero's own 3D model, fitted onto the body)");
     const body = bodyArg(f.body), m = readManifest();
-    if (!m.bodies[body]) die(`no ${body} body yet — run: base ${body} <file>`);
     const dir = path.join(ASSETS, "heroes", id);
     fs.mkdirSync(dir, { recursive: true });
-    const [c1, c2] = String(f.colors || "#888888,#333333").split(",").map(s => s.trim());
-    const entry = {
-      id, name: f.name, swatch: [c1, c2 || c1],
-      scene: f.scene || "blur", accent: f.accent || c1, glow: f.glow || c2 || c1,
-      power: f.power && f.power !== "none" ? f.power : null,
-    };
+    // rebuilding an existing hero keeps its name, colours, scene and power unless a flag changes them
+    const was = m.heroes[id];
+    if (!f.name && !was) die("--name is required");
+    const entry = { id, name: f.name || was.name };
+    if (f.colors || !was) {
+      const [c1, c2] = String(f.colors || "#888888,#333333").split(",").map(s => s.trim());
+      Object.assign(entry, { swatch: [c1, c2 || c1], accent: c1, glow: c2 || c1 });
+    }
+    if (f.accent) entry.accent = f.accent;
+    if (f.glow) entry.glow = f.glow;
+    if (f.scene || !was) entry.scene = f.scene || "blur";
+    if (f.power || !was) entry.power = f.power && f.power !== "none" ? f.power : null;
     if (f.move) entry.move = f.move;
 
-    const suitOut = path.join(dir, "suit.webp");
-    let total = await writeTexture(f.suit, suitOut);
-    entry.suit = { body, texture: url(suitOut) };
-    if (f.finish && f.finish !== "fabric") {
-      if (f.finish !== "metal") die("--finish must be fabric or metal");
-      entry.suit.finish = "metal";
-    }
-    for (const a of f.attach || []) {
-      const [file, bone] = String(a).split(":");
-      if (!file || !bone) die(`--attach needs file:Bone, e.g. helmet.glb:Head (got "${a}")`);
-      const out = path.join(dir, `attach-${path.basename(file, path.extname(file)).toLowerCase()}.glb`);
-      const size = await writeModel(await readModel(file), out);
-      total += size;
-      (entry.suit.attach ||= []).push({ model: url(out), bone });
-      console.log(`  attachment ${path.basename(out)} -> ${bone} (${kb(size)})`);
-    }
+    // the hero's own model, fitted onto the standard skeleton (see fitOutfit)
+    const bodyDoc = await readModel(BODY_SOURCES[body] ? path.join(import.meta.dirname, BODY_SOURCES[body]) : die(`no source for the ${body} body`));
+    const quiet = console.log; console.log = () => {}; prepareBody(bodyDoc); console.log = quiet;
+    const outfitDoc = await readModel(f.outfit);
+    printReport("outfit", outfitDoc);
+    const rig = f.rig ? JSON.parse(fs.readFileSync(f.rig, "utf8")) : null;
+    const { verts, scale } = fitOutfit(bodyDoc, outfitDoc, { texture: f.texture, textureFlip: !f["texture-gltf"], rig, style: f.style, headScale: f["head-scale"] ? +f["head-scale"] : 1, fit: f.fit || "outfit" });
+    const out = path.join(dir, "outfit.glb");
+    const total = await writeModel(bodyDoc, out);
+    entry.model = { model: url(out) };
+    entry.outfit = { body };
+    console.log(`  fitted ${verts.toLocaleString()} vertices onto the ${body} skeleton (scale ×${scale.toFixed(3)})`);
     if (f.photo) { const p = path.join(dir, "photo.jpg"); await sharp(f.photo).resize(1080, 1620, { fit: "inside", withoutEnlargement: true }).jpeg({ quality: 82 }).toFile(p); entry.photo = url(p); }
     if (f.thumb || f.photo) { const t = path.join(dir, "thumb.webp"); await writeThumb(f.thumb || f.photo, t); entry.thumb = url(t); }
 
     const existed = !!m.heroes[id];
     const prev = m.heroes[id] || {};
-    delete prev.model;   // legacy own-model entries become suits
+    delete prev.model; delete prev.outfit;
     m.heroes[id] = { ...prev, ...entry };
     writeManifest(m);
-    ok(`${existed ? "updated" : "added"} ${f.name} (${id}) on the ${body} body: ${kb(total)} to download when picked`);
+    ok(`${existed ? "updated" : "added"} ${entry.name} (${id}) on the ${body} body: ${kb(total)} to download when picked`);
     if (!f.thumb && !f.photo) console.log("  tip: --thumb picture.jpg gives it a picker thumbnail");
   },
 
@@ -343,9 +610,8 @@ const COMMANDS = {
 
   async list() {
     const m = readManifest();
-    for (const b of BODIES) console.log(`${b} body: ${m.bodies[b]?.model || "(none)"}`);
     for (const h of Object.values(m.heroes)) {
-      const kind = h.suit ? `suit on ${h.suit.body}${h.suit.finish ? ` (${h.suit.finish})` : ""}` : h.model ? "own model (legacy)" : "photo";
+      const kind = h.outfit ? `outfit on ${h.outfit.body}` : "photo only";
       console.log(`  ${h.id.padEnd(14)} ${h.name.padEnd(16)} ${kind}${h.power ? "  · " + h.power : ""}`);
     }
   },
@@ -358,7 +624,12 @@ const COMMANDS = {
   },
 };
 
+export { readModel, prepareBody, canonical, COMMANDS };
+
+// run as a command only when executed directly (so the helpers above can be imported)
+if (process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename) {
 const [cmd, ...rest] = process.argv.slice(2);
-if (!COMMANDS[cmd]) { console.log(fs.readFileSync(import.meta.filename, "utf8").split("\n").slice(1, 13).map(l => l.replace(/^\/\/ ?/, "")).join("\n")); process.exit(cmd ? 1 : 0); }
+if (!COMMANDS[cmd]) { console.log(fs.readFileSync(import.meta.filename, "utf8").split("\n").slice(1, 10).map(l => l.replace(/^\/\/ ?/, "")).join("\n")); process.exit(cmd ? 1 : 0); }
 const { pos, flags } = args(rest);
 await COMMANDS[cmd](pos, flags);
+}

@@ -30,6 +30,33 @@ function maskCanvas() {
   return { c, g: c.getContext("2d", { willReadFrequently: false }) };
 }
 
+// ---------- landmark smoothing: One Euro filter (Casiez et al. 2012) ----------
+// Low jitter when you hold still, little lag when you move fast: the cutoff rises with speed.
+class OneEuro {
+  constructor(minCutoff, beta, dCutoff = 1) { Object.assign(this, { minCutoff, beta, dCutoff, x: null, dx: 0, t: 0 }); }
+  static a(cutoff, dt) { const r = 2 * Math.PI * cutoff * dt; return r / (r + 1); }
+  filter(x, t) {
+    if (this.x === null || t - this.t > 0.3) { this.x = x; this.dx = 0; this.t = t; return x; }   // first sample / after a gap
+    const dt = Math.max(1e-3, t - this.t);
+    this.dx += OneEuro.a(this.dCutoff, dt) * ((x - this.x) / dt - this.dx);
+    this.x += OneEuro.a(this.minCutoff + this.beta * Math.abs(this.dx), dt) * (x - this.x);
+    this.t = t;
+    return this.x;
+  }
+}
+const F2D = [1.0, 20];   // normalised image coords: min cutoff (Hz), speed coefficient
+const F3D = [1.0, 10];   // metres
+// one set of filters per landmark stream (body, face, each hand by handedness)
+class LandmarkFilters {
+  constructor() { this.s = new Map(); }
+  run(key, pts, t, [minCutoff, beta]) {
+    let f = this.s.get(key);
+    if (!f || f.length !== pts.length) this.s.set(key, (f = pts.map(() => [new OneEuro(minCutoff, beta), new OneEuro(minCutoff, beta), new OneEuro(minCutoff, beta)])));
+    return pts.map((p, i) => ({ x: f[i][0].filter(p.x, t), y: f[i][1].filter(p.y, t), z: f[i][2].filter(p.z, t), visibility: p.visibility }));
+  }
+}
+const LITE_CYCLE = [["hands"], ["pose"], ["hands"], ["pose"], ["hands"], ["face"]];
+
 export class Tracker {
   constructor() {
     this.hands = [];         // array of 21-point hands
@@ -39,6 +66,8 @@ export class Tracker {
     this.person = maskCanvas(); // alpha = person
     this.maskReady = false;
     this.frame = 0;
+    this.full = true;        // desktop schedule; app.js sets false on phones
+    this.filters = new LandmarkFilters();
   }
 
   async load(progress = () => {}) {
@@ -110,28 +139,37 @@ export class Tracker {
     return { pose, face, hands, mask };
   }
 
-  // Run once per new camera frame. Only ONE landmark model runs per frame so each frame stays short
-  // (running all of them back to back froze phones): hands every other frame, body and face take turns
-  // in between. The 3D heroes interpolate between updates, so motion still looks smooth.
-  // The person mask is only needed for the drawn-suit fallback, so it's skipped for 3D / photo heroes.
+  // Run once per new camera frame.
+  //   full (desktop):  hands + body every frame, face every other frame
+  //   lite (phones):   one model per frame (running several back to back froze phones), in a cycle that
+  //                    gives body and hands 1/2-1/3 of frames each and the face 1/6
+  // Every landmark goes through a One Euro filter, and the 3D heroes smooth bones over time, so motion
+  // stays fluid between updates. The person mask is only for the drawn-suit fallback.
   update(video, rafNow, { needMask = true } = {}) {
-    const now = this._ts(rafNow);
+    const now = this._ts(rafNow), t = rafNow / 1000;
     this.frame++;
-    const f = this.frame % 4;
+    const plan = this.full ? (this.frame % 2 ? ["hands", "pose"] : ["hands", "pose", "face"]) : LITE_CYCLE[this.frame % LITE_CYCLE.length];
     try {
-      if (f % 2 === 0) {
+      if (plan.includes("hands")) {
         const r = this.handLm.detectForVideo(video, now);
-        this.hands = r.landmarks || [];
-        this.handsWorld = r.worldLandmarks || [];   // 3D, metres — drives the 3D heroes' hands + fingers
+        const keys = (r.landmarks || []).map((_, i) => r.handedness?.[i]?.[0]?.categoryName || String(i));
+        this.hands = (r.landmarks || []).map((h, i) => this.filters.run(`h2:${keys[i]}`, h, t, F2D));
+        // 3D, metres — drives the 3D heroes' hands + fingers
+        this.handsWorld = (r.worldLandmarks || []).map((h, i) => this.filters.run(`h3:${keys[i]}`, h, t, F3D));
       }
-      else if (f === 1) {
+      if (plan.includes("pose")) {
         const r = this.poseLm.detectForVideo(video, now);
-        this.pose = r.landmarks?.[0] || null;
-        this.poseWorld = r.worldLandmarks?.[0] || null;   // 3D, metres, hip-centred — drives 3D heroes
-      } else this.face = this.faceLm.detectForVideo(video, now).faceLandmarks?.[0] || null;
+        const p = r.landmarks?.[0], pw = r.worldLandmarks?.[0];
+        this.pose = p ? this.filters.run("p2", p, t, F2D) : null;
+        this.poseWorld = pw ? this.filters.run("p3", pw, t, F3D) : null;   // 3D, metres, hip-centred
+      }
+      if (plan.includes("face")) {
+        const f = this.faceLm.detectForVideo(video, now).faceLandmarks?.[0];
+        this.face = f ? this.filters.run("f", f, t, F2D) : null;
+      }
     } catch (e) { console.warn("tracking", e); }
 
-    if (needMask && f % 2 === 1) {
+    if (needMask && this.frame % 2 === 1) {
       if (!this.seg) { if (!this._segAsked) { this._segAsked = true; this.segmenter().catch(e => console.warn("segmenter", e)); } }   // loads once; used when ready
       else try { this.seg.segmentForVideo(video, now, r => this._readMask(r)); }
       catch (e) { console.warn("segment", e); }
