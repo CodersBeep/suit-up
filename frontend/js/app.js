@@ -1,7 +1,7 @@
 import { Tracker } from "./tracker.js";
 import { Compositor } from "./compositor.js";
 import { HEROES, avatarConfig } from "./heroes.js";
-import { palmOpen } from "./gestures.js";
+import { lShape } from "./gestures.js";
 import { health, uploadClip } from "./api.js";
 import { HeroTexture } from "./texture.js";
 import { Avatar3D } from "./avatar3d.js";
@@ -209,7 +209,7 @@ function coachLine(now) {
       if (coach.tipFor !== opts.character) { coach.tipFor = opts.character; coach.tipUntil = now + 5000; }
     }
     if (since(Math.max(coach.openAt, coach.heroAt)) > 2500) {
-      return tracker.hands.length < 2 ? "Raise both hands into view, palms facing the camera" : "Open your palms fully, fingers spread";
+      return tracker.hands.length < 2 ? "Raise both hands into view" : "Make an L with each hand (thumb + index) and frame yourself";
     }
   }
   if (now < coach.tipUntil) return HEROES[opts.character].move || null;
@@ -233,8 +233,8 @@ function loop(now) {
       const ch = HEROES[opts.character];
       tracker.update(cam, now, { needMask: !(ch.avatar || ch.tex) });   // mask only for the drawn-suit fallback
       if (DEBUG) {
-        const open = tracker.hands.filter(palmOpen).length;
-        $("cTrack").textContent = [tracker.pose ? "body" : null, tracker.face ? "face" : null, `${open}/2 palms`].filter(Boolean).join(" · ");
+        const open = tracker.hands.filter(lShape).length;
+        $("cTrack").textContent = [tracker.pose ? "body" : null, tracker.face ? "face" : null, `${open}/2 L hands`].filter(Boolean).join(" · ");
         $("cTrack").classList.toggle("on", open === 2);
       }
     }

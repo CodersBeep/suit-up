@@ -2,7 +2,7 @@
 // Work happens in raw (un-mirrored) camera coordinates; the final blit mirrors + crops.
 import { makeRig } from "./costumes.js";
 import { HEROES } from "./heroes.js";
-import { palmOpen } from "./gestures.js";
+import { lShape, lFrame } from "./gestures.js";
 import { Effects } from "./effects.js";
 
 const canvas = (w, h) => { const c = document.createElement("canvas"); c.width = w; c.height = h; return c; };
@@ -74,15 +74,14 @@ export class Compositor {
   }
 
   // hands -> target window quad (raw px), or null if both palms aren't up
+  // both hands making an L (thumb + index) -> the frame they hold, or null
   _targetQuad(hands) {
-    if (hands.length < 2) return null;
-    const [a, b] = hands.map(h => h.map(p => ({ x: p.x * this.W, y: p.y * this.H })))
-      .sort((p, q) => p[0].x - q[0].x);
-    if (!palmOpen(hands[0]) || !palmOpen(hands[1])) return null;
-    // top edge a little above the fingertips, bottom edge a little below the wrist
-    const top = h => lerpPt(h[0], lerpPt(h[8], h[12], 0.5), 1.15);
-    const bot = h => lerpPt(lerpPt(h[8], h[12], 0.5), h[0], 1.12);
-    return [top(a), top(b), bot(b), bot(a)];
+    if (hands.length < 2 || !lShape(hands[0]) || !lShape(hands[1])) return null;
+    const [a, b] = hands.slice(0, 2).map(h => h.map(p => ({ x: p.x * this.W, y: p.y * this.H })));
+    const q = lFrame(a, b);
+    // too small to see a hero in (hands almost touching)
+    if (!q || Math.hypot(q[2].x - q[0].x, q[2].y - q[0].y) < this.W * 0.12) return null;
+    return q;
   }
 
   _buildSuit(video, tracker, ch) {
@@ -119,9 +118,12 @@ export class Compositor {
 
     // --- window state
     const target = this._targetQuad(tracker.hands);
-    if (target) this.quad = this.quad ? this.quad.map((p, i) => lerpPt(p, target[i], 0.55)) : target;
+    if (target) { this.quad = this.quad ? this.quad.map((p, i) => lerpPt(p, target[i], 0.55)) : target; this.heldFor = 0; }
+    else this.heldFor = (this.heldFor || 0) + dt;
+    // a hand slipping out of its L for a moment doesn't close the frame
+    const framed = target || (this.quad && this.heldFor < 350);
     const k = 1 - Math.pow(0.001, dt / 1000);                    // frame-rate independent easing
-    this.open += ((target && opts.mode === "window" ? 1 : 0) - this.open) * Math.min(1, k * 4);
+    this.open += ((framed && opts.mode === "window" ? 1 : 0) - this.open) * Math.min(1, k * 4);
     this.full += ((opts.mode === "full" ? 1 : 0) - this.full) * Math.min(1, k * 3);
 
     r.drawImage(video, 0, 0, W, H);

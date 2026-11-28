@@ -75,7 +75,10 @@ export class Tracker {
     const build = async delegate => {
       const base = p => ({ modelAssetPath: p, delegate });
       progress("hands");
-      this.handLm = await HandLandmarker.createFromOptions(fs, { baseOptions: base(MODELS.hand), runningMode: "VIDEO", numHands: 2 });
+      // lower thresholds than MediaPipe's 0.5: hands seen side-on (an L frame shows the edge or back of the
+      // hand) scored below it and were dropped
+      this.handLm = await HandLandmarker.createFromOptions(fs, { baseOptions: base(MODELS.hand), runningMode: "VIDEO", numHands: 2,
+        minHandDetectionConfidence: 0.3, minHandPresenceConfidence: 0.3, minTrackingConfidence: 0.3 });
       progress("body");
       this.poseLm = await PoseLandmarker.createFromOptions(fs, { baseOptions: base(MODELS.pose), runningMode: "VIDEO", numPoses: 1 });
       progress("face");

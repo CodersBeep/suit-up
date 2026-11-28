@@ -119,6 +119,14 @@ function printReport(label, doc, bytes) {
 }
 
 // ---------- reading sources ----------
+// a real normal map is bluish (about 128,128,255 on average); FBX files sometimes put a grey specular or
+// gloss map in the normal slot, which would make the surface look dented
+async function isNormalMap(f) {
+  const [r, g, b] = (await sharp(f).stats()).channels.map(c => c.mean);
+  const ok = b > 170 && Math.abs(r - 128) < 45 && Math.abs(g - 128) < 45;
+  if (!ok) console.log(`  ${path.basename(f)} is in the normal-map slot but isn't a normal map: skipped`);
+  return ok;
+}
 // colour for untextured hair (--hair); near-black by default
 let hairColor = "#161212";
 // FBX -> GLB via three.js. Node has no images, so textures aren't decoded here: each material's colour
@@ -146,12 +154,22 @@ async function fbxToGlb(file) {
     const base = m.name.toLowerCase().replace(/[_-][a-z]+$/, "");
     return images.find(f => stem(f).startsWith(base) && /[_-](c|d|col|color|diffuse|albedo|basecolor)$/.test(stem(f)));
   };
-  const maps = {};
+  // normal map (surface detail: muscles, seams): the FBX's own, or the colour map's name with _N
+  const findNormal = (m, color) => {
+    const url = m.normalMap?.userData?.url;
+    const byFile = url && url !== "embedded" && images.find(f => stem(f) === stem(decodeURIComponent(url).split(/[\\/]/).pop()));
+    if (byFile) return byFile;
+    const base = color ? stem(color).replace(/[_-][a-z]+$/, "") : m.name.toLowerCase().replace(/[_-][a-z]+$/, "");
+    return images.find(f => stem(f).startsWith(base) && /[_-](n|nrm|normal)$/.test(stem(f)));
+  };
+  const maps = {}, normals = {};
   obj.traverse(o => {
     if (!o.isMesh) return;
     const plain = m => {
       const img = findImage(m);
       if (img) maps[m.name] = path.join(dir, img);
+      const nrm = findNormal(m, img);
+      if (nrm) normals[m.name] = path.join(dir, nrm);
       // untextured hair would come out white: give it a dark colour instead
       const color = img ? new THREE.Color(1, 1, 1) : /hair/i.test(m.name) ? new THREE.Color(hairColor) : m.color ?? new THREE.Color(1, 1, 1);
       return new THREE.MeshStandardMaterial({ color, name: m.name });
@@ -159,7 +177,7 @@ async function fbxToGlb(file) {
     o.material = Array.isArray(o.material) ? o.material.map(plain) : plain(o.material);
   });
   obj.animations = [];
-  return { glb: new Uint8Array(await new GLTFExporter().parseAsync(obj, { binary: true })), maps };
+  return { glb: new Uint8Array(await new GLTFExporter().parseAsync(obj, { binary: true })), maps, normals };
 }
 
 // .gltf exports reference texture files that often weren't copied along, so texture references are
@@ -183,15 +201,14 @@ async function readModel(file) {
   if (!fs.existsSync(file)) die(`not found: ${file}`);
   const ext = path.extname(file).toLowerCase();
   if (ext === ".fbx") {
-    const { glb, maps } = await fbxToGlb(file);
+    const { glb, maps, normals } = await fbxToGlb(file);
     const doc = await io.readBinary(glb);
     // attach each material's colour texture; FBX images are stored upside down relative to glTF
     const tex = {};
     for (const m of doc.getRoot().listMaterials()) {
-      const f = maps[m.getName()];
-      if (!f) continue;
-      tex[f] ||= doc.createTexture(path.basename(f)).setImage(new Uint8Array(fs.readFileSync(f))).setMimeType(/\.png$/i.test(f) ? "image/png" : "image/jpeg");
-      m.setBaseColorTexture(tex[f]);
+      const load = f => (tex[f] ||= doc.createTexture(path.basename(f)).setImage(new Uint8Array(fs.readFileSync(f))).setMimeType(/\.png$/i.test(f) ? "image/png" : "image/jpeg"));
+      if (maps[m.getName()]) m.setBaseColorTexture(load(maps[m.getName()]));
+      if (normals[m.getName()] && await isNormalMap(normals[m.getName()])) m.setNormalTexture(load(normals[m.getName()]));
     }
     if (Object.keys(tex).length) { doc.getRoot().setExtras({ ...doc.getRoot().getExtras(), fbxTextures: true }); console.log(`  textures: ${Object.keys(tex).map(f => path.basename(f)).join(", ")}`); }
     return doc;
@@ -559,8 +576,21 @@ function fitOutfit(bodyDoc, outfitDoc, { texture, textureFlip = true, rig, style
     let top = -Infinity;
     for (const g of geo) g.infl.forEach((infl, i) => { const d = infl.reduce((a, x) => (x[1] > a[1] ? x : a), ["", 0]); if (target(d[0], d[2]) === "Head") top = Math.max(top, toBody(g.pos[i])[1]); });
     if (JN.Head && top > JN.Head[1]) JN.HeadTop_End = [JN.Head[0], top, JN.Head[2]];
-    // move the nodes, parents first; joints the outfit doesn't define keep their offset from their parent
+    // joints the outfit doesn't define (a rig with no middle finger, one spine bone fewer): turn the body's
+    // offset the way the outfit's parent bone is turned, and scale it the same. Keeping the body's offset as
+    // it was pointed Superman's hand sideways while his mesh hangs along the forearm: the hand drooped 45°.
     const parent = new Map(); for (const n of broot.listNodes()) for (const c of n.listChildren()) parent.set(c, n);
+    broot.listScenes()[0].traverse(node => {
+      const x = node.getName(), P = parent.get(node), GP = P && parent.get(P);
+      if (JN[x] || !P || !GP || !JB[x]) return;
+      const p = P.getName(), gp = GP.getName();
+      if (!JN[p] || !JN[gp] || !JB[p] || !JB[gp]) return;
+      const bodyBone = v3.sub(JB[p], JB[gp]), outBone = v3.sub(JN[p], JN[gp]);
+      if (v3.len(bodyBone) < 1e-6 || v3.len(outBone) < 1e-6) return;
+      const R = rotBetween(v3.norm(bodyBone), v3.norm(outBone)), k = v3.len(outBone) / v3.len(bodyBone);
+      JN[x] = v3.add(JN[p], v3.scl(rot(R, v3.sub(JB[x], JB[p])), Math.min(1.5, Math.max(0.5, k))));
+    });
+    // move the nodes, parents first
     broot.listScenes()[0].traverse(node => {
       const want = JN[node.getName()];
       if (!want) return;

@@ -15,7 +15,7 @@
       "photo": "assets/heroes/spiderman/photo.jpg?v=bb33d016",
       "thumb": "assets/heroes/spiderman/thumb.webp?v=a8cf0044",
       "model": {
-        "model": "assets/heroes/spiderman/outfit.glb?v=8ce8ac9d"
+        "model": "assets/heroes/spiderman/outfit.glb?v=b01ce05c"
       },
       "outfit": {
         "body": "male"
@@ -36,7 +36,7 @@
       "photo": "assets/heroes/spiderwoman/photo.jpg?v=985fd045",
       "thumb": "assets/heroes/spiderwoman/thumb.webp?v=a3899c55",
       "model": {
-        "model": "assets/heroes/spiderwoman/outfit.glb?v=39b29375"
+        "model": "assets/heroes/spiderwoman/outfit.glb?v=cfac9ed3"
       },
       "outfit": {
         "body": "female"
@@ -76,7 +76,7 @@
       "power": null,
       "thumb": "assets/heroes/captainamerica/thumb.webp?v=09d9364b",
       "model": {
-        "model": "assets/heroes/captainamerica/outfit.glb?v=758146d2"
+        "model": "assets/heroes/captainamerica/outfit.glb?v=c67b79b9"
       },
       "outfit": {
         "body": "male"
@@ -95,7 +95,7 @@
       "power": null,
       "thumb": "assets/heroes/thor/thumb.webp?v=abe125b3",
       "model": {
-        "model": "assets/heroes/thor/outfit.glb?v=265eeb9b"
+        "model": "assets/heroes/thor/outfit.glb?v=66278f96"
       },
       "outfit": {
         "body": "male"
@@ -114,7 +114,7 @@
       "power": null,
       "thumb": "assets/heroes/hulk/thumb.webp?v=4b00e39d",
       "model": {
-        "model": "assets/heroes/hulk/outfit.glb?v=d8a99899"
+        "model": "assets/heroes/hulk/outfit.glb?v=6f7497b9"
       },
       "outfit": {
         "body": "male"
@@ -133,7 +133,7 @@
       "power": null,
       "thumb": "assets/heroes/superman/thumb.webp?v=fd46d755",
       "model": {
-        "model": "assets/heroes/superman/outfit.glb?v=18343a59"
+        "model": "assets/heroes/superman/outfit.glb?v=c1aee66f"
       },
       "outfit": {
         "body": "male"

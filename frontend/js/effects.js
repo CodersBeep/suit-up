@@ -25,8 +25,6 @@ export class Effects {
     const power = HEROES[opts.character]?.power;
     const list = tracker.hands.map(n => ({ n, p: n.map(q => ({ x: q.x * W, y: q.y * H })) }))
       .sort((a, b) => a.p[0].x - b.p[0].x).slice(0, 2);
-    // two open palms open the hand window, so in window mode a repulsor needs a lone palm
-    const windowGesture = opts.mode === "window" && list.length === 2 && list.every(h => palmOpen(h.n));
 
     this.slots.forEach((s, i) => {
       const h = list[i];
@@ -41,7 +39,7 @@ export class Effects {
         s.held = webShooter(h.n) ? (s.held || 0) + dt : 0;
         if (s.held > HOLD && s.cool <= 0) { this._shootWeb(p, s.size, W, H); s.cool = WEB_EVERY; }
       } else if (power === "repulsor") {
-        const on = palmOpen(h.n) && !windowGesture;
+        const on = palmOpen(h.n);
         s.charge = on ? Math.min(1, (s.charge || 0) + dt / CHARGE) : Math.max(0, (s.charge || 0) - dt / 150);
         if (s.charge >= 1 && s.cool <= 0) {
           this.blasts.push({ x: s.palm.x, y: s.palm.y, size: s.size, age: 0 });
